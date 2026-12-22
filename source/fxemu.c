@@ -78,14 +78,6 @@ static void fx_readRegisterSpaceForUse(void)
       GSU.vScreenHeight = 256; /* OBJ Mode (for drawing into sprites) */
    if (GSU.pvScreenBase + GSU.vScreenSize > GSU.pvRam + (GSU.nRamBanks * 65536))
       GSU.pvScreenBase =  GSU.pvRam + (GSU.nRamBanks * 65536) - GSU.vScreenSize;
-   GSU.pfPlot = fx_apfPlotTable[GSU.vMode];
-   GSU.pfRpix = fx_apfPlotTable[GSU.vMode + 5];
-
-   fx_apfOpcodeTable[0x04c] = GSU.pfPlot;
-   fx_apfOpcodeTable[0x14c] = GSU.pfRpix;
-   fx_apfOpcodeTable[0x24c] = GSU.pfPlot;
-   fx_apfOpcodeTable[0x34c] = GSU.pfRpix;
-
    if(GSU.vMode != GSU.vPrevMode || GSU.vPrevScreenHeight != GSU.vScreenHeight || GSU.vSCBRDirty)
       fx_computeScreenPointers();
 }

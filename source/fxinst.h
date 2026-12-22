@@ -162,8 +162,6 @@ typedef struct
    uint32_t    vScreenRealHeight;        /* 128, 160, 192 or 256 */
    uint32_t    vPrevScreenHeight;
    uint32_t    vScreenSize;
-   void      (*pfPlot)(void);
-   void      (*pfRpix)(void);
    uint8_t*    pvRamBank;                /* Pointer to current RAM-bank */
    uint8_t*    pvRomBank;                /* Pointer to current ROM-bank */
    uint8_t*    pvPrgBank;                /* Pointer to current program ROM-bank */
@@ -296,17 +294,6 @@ typedef struct
 #define VCR USEX8(GSU.pvRegisters[GSU_VCR])
 #define CFGR USEX8(GSU.pvRegisters[GSU_CFGR])
 #define CLSR USEX8(GSU.pvRegisters[GSU_CLSR])
-
-/* Execute instruction from the pipe, and fetch next byte to the pipe */
-#define FX_STEP \
-{ \
-    uint32_t vOpcode = (uint32_t) PIPE; \
-    FETCHPIPE; \
-    (*fx_apfOpcodeTable[(GSU.vStatusReg & 0x300) | vOpcode])(); \
-}
-
-extern void (*fx_apfOpcodeTable[])(void);
-extern void (*fx_apfPlotTable[])(void);
 
 uint32_t fx_run(uint32_t nInstructions);
 #endif
