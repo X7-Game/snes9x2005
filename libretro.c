@@ -742,7 +742,9 @@ void retro_run(void)
       sceGuFinish();
       video_cb(texture_vram_p, IPPU.RenderedScreenWidth, IPPU.RenderedScreenHeight, GFX.Pitch);
 #else
-      video_cb(GFX.Screen, IPPU.RenderedScreenWidth, IPPU.RenderedScreenHeight, GFX.Pitch);
+      /* Not GFX.Pitch: that is twice as much while an interlaced frame is being
+       * drawn, and after a DMA from one frame into the next one is. */
+      video_cb(GFX.Screen, IPPU.RenderedScreenWidth, IPPU.RenderedScreenHeight, GFX.RealPitch);
 #endif
    }
    else
