@@ -517,8 +517,8 @@ void S9xSetPPU(uint8_t Byte, uint16_t Address)
       case 0x2132:
          if (Byte != Memory.FillRAM [0x2132])
          {
-            FLUSH_REDRAW();
-            /* Colour data for fixed colour addition/subtraction */
+            /* Colour data for fixed colour addition/subtraction: the lines
+             * before this one have it in GFX.LineFixedColour */
             if (Byte & 0x80)
                PPU.FixedColourBlue = Byte & 0x1f;
             if (Byte & 0x40)

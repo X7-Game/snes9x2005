@@ -244,12 +244,16 @@ void S9xDeinitDisplay(void)
    GFX.ZBuffer_buffer = NULL;
    GFX.SubZBuffer = NULL;
    GFX.SubZBuffer_buffer = NULL;
+   GFX.BandBuffer = NULL;
 }
+
+/* The screen starts on a line of the data cache, however long those are. */
+#define CACHE_LINE_MAX 64
 
 void S9xInitDisplay(void)
 {
    int32_t h = IMAGE_HEIGHT;
-   int32_t safety = 32;
+   int32_t safety = 32; /* before a buffer, and after it: a tile at the right end of the last line is partly outside */
 
    GFX.Pitch = IMAGE_WIDTH * 2;
 #ifdef DS2_DMA
@@ -258,16 +262,27 @@ void S9xInitDisplay(void)
    safety = 0x80;
    GFX.Screen_buffer = (uint8_t *) linearMemAlign(GFX.Pitch * h + safety, 0x80);
 #else
-   GFX.Screen_buffer = (uint8_t *) malloc(GFX.Pitch * h + safety);
+   GFX.Screen_buffer = (uint8_t *) malloc(GFX.Pitch * h + 2 * safety + CACHE_LINE_MAX);
 #endif
-   GFX.SubScreen_buffer = (uint8_t *) malloc(GFX.Pitch * h + safety);
-   GFX.ZBuffer_buffer = (uint8_t *) malloc((GFX.Pitch >> 1) * h + safety);
-   GFX.SubZBuffer_buffer = (uint8_t *) malloc((GFX.Pitch >> 1) * h + safety);
+   /* cleared: tilerow.h compares the depths of four pixels at a time, also of
+    * some in front of a line, and that takes depths under 128 */
+   GFX.SubScreen_buffer = (uint8_t *) calloc(1, GFX.Pitch * h + safety + GFX.Pitch + BAND_SUBSCREEN_SIZE + BAND_DEPTH_SIZE);
+   GFX.ZBuffer_buffer = (uint8_t *) calloc(1, (GFX.Pitch >> 1) * h + 2 * safety);
+   GFX.SubZBuffer_buffer = (uint8_t *) calloc(1, (GFX.Pitch >> 1) * h + 2 * safety);
 
    GFX.Screen = GFX.Screen_buffer + safety;
+#if !defined(DS2_DMA) && !defined(_3DS)
+   GFX.Screen += -(uintptr_t) GFX.Screen & (CACHE_LINE_MAX - 1);
+#endif
    GFX.SubScreen = GFX.SubScreen_buffer + safety;
    GFX.ZBuffer = GFX.ZBuffer_buffer + safety;
    GFX.SubZBuffer = GFX.SubZBuffer_buffer + safety;
+
+   /* What UpdateLoResScreen in gfx.c draws a few lines at a time with. Its
+    * sub-screen lines and the lines of the screen take different sets of the
+    * data cache, half a line apart: only half of a line is used. */
+   GFX.BandBuffer = GFX.SubScreen + GFX.Pitch * h;
+   GFX.BandBuffer += ((uintptr_t) GFX.Screen + GFX.Pitch / 2 - (uintptr_t) GFX.BandBuffer) & (GFX.Pitch - 1);
 
    GFX.Delta = (GFX.SubScreen - GFX.Screen) >> 1;
 }

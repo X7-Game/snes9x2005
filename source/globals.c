@@ -61,6 +61,7 @@ ClippedTileRenderer DrawClippedTilePtr = NULL;
 NormalTileRenderer DrawHiResTilePtr = NULL;
 ClippedTileRenderer DrawHiResClippedTilePtr = NULL;
 LargePixelRenderer DrawLargePixelPtr = NULL;
+TileRowRenderer DrawTileRowPtr = NULL;
 
 uint32_t odd_high[4][16];
 uint32_t odd_low[4][16];

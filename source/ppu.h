@@ -431,11 +431,14 @@ static INLINE void REGISTER_2119_linear(uint8_t Byte)
 
 static INLINE void REGISTER_2122(uint8_t Byte)
 {
+   /* Colour 0 is only for the backdrop. The lines before this one have it in
+    * GFX.LineBackColour. */
    if (PPU.CGFLIP)
    {
       if ((Byte & 0x7f) != (PPU.CGDATA[PPU.CGADD] >> 8))
       {
-         FLUSH_REDRAW();
+         if (PPU.CGADD)
+            FLUSH_REDRAW();
          PPU.CGDATA[PPU.CGADD] &= 0x00FF;
          PPU.CGDATA[PPU.CGADD] |= (Byte & 0x7f) << 8;
          IPPU.ColorsChanged = true;
@@ -447,7 +450,8 @@ static INLINE void REGISTER_2122(uint8_t Byte)
    }
    else if (Byte != (uint8_t)(PPU.CGDATA[PPU.CGADD] & 0xff))
    {
-      FLUSH_REDRAW();
+      if (PPU.CGADD)
+         FLUSH_REDRAW();
       PPU.CGDATA[PPU.CGADD] &= 0x7F00;
       PPU.CGDATA[PPU.CGADD] |= Byte;
       IPPU.ColorsChanged = true;

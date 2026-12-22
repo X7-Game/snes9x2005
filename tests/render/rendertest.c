@@ -1,0 +1,608 @@
+/*
+ * rendertest: draws random frames with two builds of the core side by side and
+ * compares every pixel.
+ *
+ *    rendertest NEW.so REF.so [options]
+ *
+ * NEW.so and REF.so are whole cores built with access.c in them (see run.sh).
+ *
+ * Options:
+ *    --seed N      the first case's number (default 1)
+ *    --cases N     how many cases to run (default 3000)
+ *    --mode N      only background mode N (0-7)
+ *    --keep-going  do not stop at the first difference
+ *    --quiet       print only the summary line
+ *    --time        draw each case 20 times with each core and print how
+ *                  long the two took
+ *    --fill A B    fill the buffers of the first core with the byte A and
+ *                  those of the second with B before each case: a picture
+ *                  that depends on what an earlier one left there shows
+ *
+ * A case is one frame. It gives both cores the same random video memory,
+ * colours, sprites and registers through the ports a game uses, then draws
+ * the frame line by line and changes some registers on the way: scroll
+ * registers (often on every line, as games do with HDMA), windows, colour
+ * math, the fixed and backdrop colours, the mode 7 matrix, now and then the
+ * mode itself.
+ *
+ * A case depends on nothing but its number: --seed N --cases 1 runs case N
+ * again.
+ *
+ * Exit status: 0 if every pixel matched, 1 if not, 2 on a usage or loading
+ * error.
+ */
+#include <dlfcn.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+typedef struct
+{
+   const char* name;
+   bool (*start)(void);
+   void (*vram)(const uint8_t*);
+   void (*write)(uint16_t, uint8_t);
+   void (*begin_frame)(void);
+   int (*height)(void);
+   void (*line)(int);
+   void (*end_frame)(void);
+   const uint8_t* (*picture)(int*, int*, int*);
+   void (*fill)(uint8_t);
+   double seconds;
+} Core;
+
+static Core core[2];
+
+/* ---- random numbers ---- */
+
+static uint32_t rng_state;
+
+static uint32_t rnd(void)
+{
+   rng_state ^= rng_state << 13;
+   rng_state ^= rng_state >> 17;
+   rng_state ^= rng_state << 5;
+   return rng_state * 0x9e3779b1u;
+}
+
+static uint32_t below(uint32_t n)
+{
+   return (uint32_t) (((uint64_t) rnd() * n) >> 32);
+}
+
+/* true in percent of the cases */
+static bool chance(uint32_t percent)
+{
+   return below(100) < percent;
+}
+
+static uint8_t byte(void)
+{
+   return (uint8_t) (rnd() >> 24);
+}
+
+/* ---- what a frame is made of ---- */
+
+/* Everything a frame does is put on this list first, so that both cores get
+ * exactly the same and a frame can be drawn again. */
+enum { OP_WRITE, OP_LINE };
+
+typedef struct
+{
+   uint8_t  op;
+   uint8_t  value;
+   uint16_t address;
+} Op;
+
+#define MAX_OPS 400000
+static Op ops[MAX_OPS];
+static int op_count;
+static uint8_t vram[0x10000];
+static int mode;               /* the frame's first mode */
+static uint8_t brightness;     /* the last value for $2100 */
+
+static void w(uint16_t address, uint8_t value)
+{
+   if (op_count == MAX_OPS)
+   {
+      fprintf(stderr, "rendertest: too many operations in a frame\n");
+      exit(2);
+   }
+   ops[op_count].op = OP_WRITE;
+   ops[op_count].address = address;
+   ops[op_count++].value = value;
+}
+
+static void set_brightness(uint8_t value)
+{
+   brightness = value;
+   w(0x2100, value);
+}
+
+static void line(void)
+{
+   ops[op_count].op = OP_LINE;
+   op_count++;
+}
+
+/* Video memory in pieces of 256 bytes (eight 16-colour tiles, or 128 tile map
+ * entries): empty, a few pixels, full, one colour, or tile map entries that
+ * use few tiles. */
+static void make_vram(void)
+{
+   uint32_t kinds = 1 + below(5), i, j;
+   uint8_t kind_of[5];
+
+   for (i = 0; i < 5; i++)
+      kind_of[i] = (uint8_t) below(6);
+   for (i = 0; i < 0x10000; i += 256)
+   {
+      uint32_t kind = kind_of[below(kinds)];
+      uint16_t bits = (uint16_t) rnd(), base = (uint16_t) rnd();
+      for (j = 0; j < 256; j += 2)
+      {
+         uint16_t v = 0;
+         switch (kind)
+         {
+         case 1:
+            v = (uint16_t) (rnd() & rnd() & rnd());
+            break;
+         case 2:
+            v = (uint16_t) (rnd() >> 8);
+            break;
+         case 3:
+            v = (bits >> (j >> 4)) & 1 ? 0xffff : 0;
+            break;
+         case 4:
+            v = (uint16_t) (base ^ (rnd() & 0xe01f));
+            break;
+         case 5:
+            v = (uint16_t) (rnd() | rnd());
+            break;
+         }
+         vram[i + j] = (uint8_t) v;
+         vram[i + j + 1] = (uint8_t) (v >> 8);
+      }
+   }
+}
+
+static void make_colours(void)
+{
+   uint32_t kind = below(4), i;
+   w(0x2121, 0);
+   for (i = 0; i < 256; i++)
+   {
+      uint32_t c = rnd() >> 12;
+      if (kind == 1 && chance(50))
+         c = 0;
+      if (kind == 2)
+         c |= 0x4210;
+      if (kind == 3)
+         c = (c & 1 ? 0x1f : 0) | (c & 2 ? 0x3e0 : 0) | (c & 4 ? 0x7c00 : 0);
+      w(0x2122, (uint8_t) c);
+      w(0x2122, (uint8_t) ((c >> 8) & 0x7f));
+   }
+}
+
+static void make_sprites(void)
+{
+   uint32_t kind = below(4), i;
+   w(0x2101, byte());
+   w(0x2102, 0);
+   w(0x2103, 0);
+   for (i = 0; i < 128; i++)
+   {
+      uint32_t y = kind == 0 ? 240 : kind == 1 ? below(256) : below(40) + 60;
+      w(0x2104, byte());
+      w(0x2104, (uint8_t) y);
+      w(0x2104, byte());
+      w(0x2104, byte());
+   }
+   for (i = 0; i < 32; i++)
+      w(0x2104, kind == 3 ? byte() : byte() & byte());
+   if (chance(20))
+   {
+      w(0x2102, byte());
+      w(0x2103, 0x80 | (byte() & 1));
+   }
+}
+
+static void set_scroll(uint32_t which, uint32_t v)
+{
+   w((uint16_t) (0x210d + which), (uint8_t) v);
+   w((uint16_t) (0x210d + which), (uint8_t) (v >> 8));
+}
+
+static void set_map(uint32_t bg)
+{
+   w((uint16_t) (0x2107 + bg), byte());
+}
+
+static void set_window(void)
+{
+   uint32_t a = byte(), b = byte();
+   if (chance(70) && a > b)
+   {
+      uint32_t t = a;
+      a = b;
+      b = t;
+   }
+   if (chance(10))
+      a = 0;
+   if (chance(10))
+      b = 255;
+   if (chance(50))
+   {
+      w(0x2126, (uint8_t) a);
+      w(0x2127, (uint8_t) b);
+   }
+   else
+   {
+      w(0x2128, (uint8_t) a);
+      w(0x2129, (uint8_t) b);
+   }
+}
+
+static void set_math(void)
+{
+   w(0x2130, chance(60) ? (uint8_t) (byte() & 0x03) : byte());
+   w(0x2131, byte());
+   if (chance(30))
+      w(0x2132, 0xe0);
+   if (chance(70))
+      w(0x2132, (uint8_t) (0x20 | (byte() & 0xff)));
+   if (chance(70))
+      w(0x2132, (uint8_t) (0x40 | (byte() & 0xdf)));
+   if (chance(70))
+      w(0x2132, (uint8_t) (0x80 | (byte() & 0xbf)));
+}
+
+static void set_layers(void)
+{
+   w(0x212c, (uint8_t) (byte() | (chance(50) ? 0x1f : 0)));
+   w(0x212d, byte());
+   if (chance(50))
+   {
+      w(0x212e, byte());
+      w(0x212f, byte());
+   }
+}
+
+static void set_mode7_value(uint16_t address, uint32_t v)
+{
+   w(address, (uint8_t) v);
+   w(address, (uint8_t) (v >> 8));
+}
+
+static void set_mode7(void)
+{
+   uint32_t scale = chance(50) ? 0x100 : 0x40 + below(0x300);
+   set_mode7_value(0x211b, scale + below(16));
+   set_mode7_value(0x211c, chance(50) ? 0 : (uint32_t) -(int32_t) below(0x100) + below(0x200));
+   set_mode7_value(0x211d, chance(50) ? 0 : (uint32_t) -(int32_t) below(0x100) + below(0x200));
+   set_mode7_value(0x211e, scale + below(16));
+   if (chance(30))
+   {
+      set_mode7_value(0x211f, rnd() >> 8);
+      set_mode7_value(0x2120, rnd() >> 8);
+   }
+}
+
+static uint8_t make_mode(int only)
+{
+   static const uint8_t modes[16] = { 0, 0, 1, 1, 1, 1, 2, 2, 2, 3, 4, 4, 5, 6, 7, 7 };
+   uint32_t m = only >= 0 ? (uint32_t) only : modes[below(16)];
+   return (uint8_t) (m | (chance(40) ? byte() & 0xf0 : 0) | (chance(50) ? 8 : 0));
+}
+
+/* The changes on the way down the screen. each[] says how often (in percent
+ * of the lines) every kind of them comes. */
+enum { EV_SCROLL, EV_SCROLL_ALL, EV_WINDOW, EV_MATH, EV_LAYERS, EV_MODE7, EV_MODE, EV_MAP,
+       EV_COLOUR, EV_VRAM, EV_SPRITES, EV_MOSAIC, EV_BLANK, EV_SKY, EVENTS };
+
+static void make_frame(uint32_t number, int only_mode)
+{
+   uint8_t each[EVENTS];
+   uint32_t i, y, height, small = below(3);
+   uint8_t m, setini;
+
+   rng_state = number * 0x2545f491u + 0x1234567u;
+   if (!rng_state)
+      rng_state = 1;
+   for (i = 0; i < 8; i++)
+      rnd();
+   op_count = 0;
+
+   make_vram();
+   m = make_mode(only_mode);
+   mode = m & 7;
+
+   w(0x2100, 0x80);
+   /* overscan, and now and then interlace, pseudo hi-res and EXTBG */
+   setini = chance(80) ? 0 : byte() & 0x4d;
+   if (mode == 7 && chance(40))
+      setini |= 0x40;
+   w(0x2133, setini);
+   w(0x2105, m);
+   w(0x2106, chance(85) ? 0 : byte());
+   for (i = 0; i < 4; i++)
+      set_map(i);
+   w(0x210b, byte());
+   w(0x210c, byte());
+   for (i = 0; i < 8; i++)
+      set_scroll(i, rnd() >> 8);
+   w(0x211a, byte());
+   set_mode7();
+   w(0x2123, chance(50) ? 0 : byte());
+   w(0x2124, chance(50) ? 0 : byte());
+   w(0x2125, chance(50) ? 0 : byte());
+   w(0x212a, byte());
+   w(0x212b, byte());
+   w(0x212e, 0);
+   w(0x212f, 0);
+   for (i = 0; i < 4; i++)
+      set_window();
+   set_layers();
+   if (chance(35))
+   {
+      w(0x2130, 0);
+      w(0x2131, 0);
+   }
+   else
+      set_math();
+   make_colours();
+   make_sprites();
+   set_brightness(chance(90) ? 15 : byte());
+
+   memset(each, 0, sizeof(each));
+   if (chance(75))
+   {
+      /* one or two kinds of change, often on every line */
+      each[below(2)] = (uint8_t) (chance(50) ? 100 : below(50));
+      if (chance(50))
+         each[below(EVENTS)] = (uint8_t) (chance(30) ? 100 : below(20));
+      if (chance(25))
+         each[EV_SKY] = (uint8_t) (chance(50) ? 100 : below(50));
+   }
+   if (chance(30))
+      for (i = 0; i < EVENTS; i++)
+         each[i] |= (uint8_t) below(3);
+
+   height = (setini & 4) ? 239 : 224;
+   for (y = 0; y < height; y++)
+   {
+      line();
+      if (chance(each[EV_SCROLL]))
+         set_scroll(below(8), small ? below(1 << (small * 4)) : rnd() >> 8);
+      if (chance(each[EV_SCROLL_ALL]))
+         for (i = 0; i < 8; i++)
+            if (chance(70))
+               set_scroll(i, small ? below(1 << (small * 4)) : rnd() >> 8);
+      if (chance(each[EV_WINDOW]))
+         set_window();
+      if (chance(each[EV_MATH]))
+         set_math();
+      if (chance(each[EV_LAYERS]))
+         set_layers();
+      if (chance(each[EV_MODE7]))
+         set_mode7();
+      if (chance(each[EV_MODE]))
+         w(0x2105, make_mode(only_mode));
+      if (chance(each[EV_MAP]))
+      {
+         set_map(below(4));
+         w(0x210b, byte());
+      }
+      if (chance(each[EV_COLOUR]))
+      {
+         w(0x2121, byte());
+         w(0x2122, byte());
+         w(0x2122, byte() & 0x7f);
+      }
+      if (chance(each[EV_VRAM]))
+      {
+         /* the video memory can only be written while the screen is blanked */
+         w(0x2100, 0x80);
+         w(0x2115, 0x80);
+         w(0x2116, byte());
+         w(0x2117, byte());
+         w(0x2118, byte());
+         w(0x2119, byte());
+         w(0x2100, brightness);
+      }
+      if (chance(each[EV_SPRITES]))
+         w(0x2101, byte());
+      if (chance(each[EV_MOSAIC]))
+         w(0x2106, chance(60) ? 0 : byte());
+      if (chance(each[EV_BLANK]))
+         set_brightness(chance(60) ? 15 : byte());
+      if (chance(each[EV_SKY]))
+      {
+         /* the fixed colour, the backdrop's, or both */
+         uint32_t which = 1 + below(3);
+         if (which & 1)
+            w(0x2132, chance(10) ? 0xe0 : byte());
+         if (which & 2)
+         {
+            uint32_t c = chance(20) ? 0 : rnd() >> 12;
+            w(0x2121, 0);
+            w(0x2122, (uint8_t) c);
+            w(0x2122, (uint8_t) ((c >> 8) & 0x7f));
+         }
+      }
+   }
+}
+
+static void draw_frame(Core* c)
+{
+   int i, y = 0;
+   bool begun = false;
+
+   c->vram(vram);
+   for (i = 0; i < op_count; i++)
+   {
+      if (ops[i].op == OP_WRITE)
+         c->write(ops[i].address, ops[i].value);
+      else
+      {
+         if (!begun)
+         {
+            c->begin_frame();
+            begun = true;
+         }
+         if (y < c->height())
+            c->line(y++);
+      }
+   }
+   c->end_frame();
+}
+
+static bool compare(uint32_t number, bool quiet)
+{
+   int width[2], height[2], pitch[2], x, y, different = 0, fx = -1, fy = -1;
+   const uint8_t* p0 = core[0].picture(&width[0], &height[0], &pitch[0]);
+   const uint8_t* p1 = core[1].picture(&width[1], &height[1], &pitch[1]);
+
+   if (width[0] != width[1] || height[0] != height[1])
+   {
+      if (!quiet)
+         printf("case %u (mode %d): the picture is %dx%d, not %dx%d\n", number, mode, width[0], height[0], width[1], height[1]);
+      return false;
+   }
+   for (y = 0; y < height[0]; y++)
+   {
+      const uint16_t* a = (const uint16_t*) (p0 + y * pitch[0]);
+      const uint16_t* b = (const uint16_t*) (p1 + y * pitch[1]);
+      if (!memcmp(a, b, (size_t) width[0] * 2))
+         continue;
+      for (x = 0; x < width[0]; x++)
+         if (a[x] != b[x])
+         {
+            if (!different++)
+               fx = x, fy = y;
+         }
+   }
+   if (different && !quiet)
+      printf("case %u (mode %d): %d pixels differ, the first at %d,%d: %04x, not %04x\n", number, mode, different, fx, fy,
+             ((const uint16_t*) (p0 + fy * pitch[0]))[fx], ((const uint16_t*) (p1 + fy * pitch[1]))[fx]);
+   return !different;
+}
+
+static void* find(void* so, const char* file, const char* name)
+{
+   void* p = dlsym(so, name);
+   if (!p)
+   {
+      fprintf(stderr, "rendertest: %s has no %s\n", file, name);
+      exit(2);
+   }
+   return p;
+}
+
+static void load(Core* c, const char* file)
+{
+   void* so = dlopen(file, RTLD_NOW | RTLD_LOCAL);
+   if (!so)
+   {
+      fprintf(stderr, "rendertest: %s\n", dlerror());
+      exit(2);
+   }
+   c->name = file;
+   *(void**) &c->start = find(so, file, "rt_start");
+   *(void**) &c->vram = find(so, file, "rt_vram");
+   *(void**) &c->write = find(so, file, "rt_write");
+   *(void**) &c->begin_frame = find(so, file, "rt_begin_frame");
+   *(void**) &c->height = find(so, file, "rt_height");
+   *(void**) &c->line = find(so, file, "rt_line");
+   *(void**) &c->end_frame = find(so, file, "rt_end_frame");
+   *(void**) &c->picture = find(so, file, "rt_picture");
+   *(void**) &c->fill = find(so, file, "rt_fill");
+   if (!c->start())
+   {
+      fprintf(stderr, "rendertest: %s does not start\n", file);
+      exit(2);
+   }
+}
+
+static double now(void)
+{
+   struct timespec t;
+   clock_gettime(CLOCK_MONOTONIC, &t);
+   return (double) t.tv_sec + (double) t.tv_nsec * 1e-9;
+}
+
+int main(int argc, char** argv)
+{
+   uint32_t seed = 1, cases = 3000, n, failed = 0;
+   int only_mode = -1, i, modes[8] = { 0 };
+   bool keep_going = false, quiet = false, timed = false;
+   int fill[2] = { -1, -1 };
+
+   if (argc < 3)
+   {
+      fprintf(stderr, "usage: rendertest NEW.so REF.so [--seed N] [--cases N] [--mode N] [--keep-going] [--quiet] [--time]\n");
+      return 2;
+   }
+   for (i = 3; i < argc; i++)
+   {
+      if (!strcmp(argv[i], "--seed") && i + 1 < argc)
+         seed = (uint32_t) strtoul(argv[++i], NULL, 0);
+      else if (!strcmp(argv[i], "--cases") && i + 1 < argc)
+         cases = (uint32_t) strtoul(argv[++i], NULL, 0);
+      else if (!strcmp(argv[i], "--mode") && i + 1 < argc)
+         only_mode = atoi(argv[++i]) & 7;
+      else if (!strcmp(argv[i], "--keep-going"))
+         keep_going = true;
+      else if (!strcmp(argv[i], "--quiet"))
+         quiet = true;
+      else if (!strcmp(argv[i], "--time"))
+         timed = true;
+      else if (!strcmp(argv[i], "--fill") && i + 2 < argc)
+      {
+         fill[0] = (int) strtol(argv[++i], NULL, 0);
+         fill[1] = (int) strtol(argv[++i], NULL, 0);
+      }
+      else
+      {
+         fprintf(stderr, "rendertest: unknown option %s\n", argv[i]);
+         return 2;
+      }
+   }
+   load(&core[0], argv[1]);
+   load(&core[1], argv[2]);
+
+   for (n = 0; n < cases; n++)
+   {
+      int k, r;
+      make_frame(seed + n, only_mode);
+      modes[mode]++;
+      for (k = 0; k < 2; k++)
+      {
+         double t = now();
+         if (fill[k] >= 0)
+            core[k].fill((uint8_t) fill[k]);
+         for (r = 0; r < (timed ? 20 : 1); r++)
+            draw_frame(&core[k]);
+         core[k].seconds += now() - t;
+      }
+      if (!compare(seed + n, quiet))
+      {
+         failed++;
+         if (!keep_going)
+         {
+            n++;
+            break;
+         }
+      }
+   }
+   printf("%u cases, %u differ (modes:", n, failed);
+   for (i = 0; i < 8; i++)
+      printf(" %d", modes[i]);
+   printf(")\n");
+   if (timed)
+      printf("time: %.2f s, reference %.2f s (%.2f times as fast)\n", core[0].seconds, core[1].seconds, core[1].seconds / core[0].seconds);
+   return failed ? 1 : 0;
+}

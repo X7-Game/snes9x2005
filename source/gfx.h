@@ -30,6 +30,20 @@ typedef struct
    uint8_t*    SubScreen;
    uint8_t*    ZBuffer;
    uint8_t*    SubZBuffer;
+   uint8_t*    BandBuffer;    /* part of SubScreen_buffer, see UpdateLoResScreen */
+
+   /* What the renderers of tilerow.h find the fixed colour in: the one for the
+    * line that begins at ZBuffer [n * IMAGE_WIDTH] is
+    * FixedColours [n & FixedColourMask]. All of these have it twice, for two
+    * pixels at once. */
+   const uint32_t* FixedColours;
+   uint32_t    FixedColourMask;
+
+   /* The fixed colour and the colour of the backdrop on every line. Many games
+    * change them on the way down the screen, for a sky with a gradient, so
+    * RenderLine takes them down as it does the scroll registers. */
+   uint32_t    LineFixedColour [SNES_HEIGHT_EXTENDED + 1];
+   uint16_t    LineBackColour [SNES_HEIGHT_EXTENDED + 1];
    uint32_t    Pitch;
 
    int32_t     Delta;
@@ -216,4 +230,62 @@ GFX.ZERO [(((C1) | RGB_HI_BITS_MASKx2) - \
 typedef void (*NormalTileRenderer)(uint32_t Tile, int32_t Offset, uint32_t StartLine, uint32_t LineCount);
 typedef void (*ClippedTileRenderer)(uint32_t Tile, int32_t Offset, uint32_t StartPixel, uint32_t Width, uint32_t StartLine, uint32_t LineCount);
 typedef void (*LargePixelRenderer)(uint32_t Tile, int32_t Offset, uint32_t StartPixel, uint32_t Pixels, uint32_t StartLine, uint32_t LineCount);
+
+/* Tiles side by side, from tile map entries that follow each other. Mask has a
+ * byte for each of the 8 pixels of a tile's lines: 0xff to draw it, else 0. */
+typedef struct
+{
+   const uint16_t* Tiles;
+   uint32_t        Count;
+   uint32_t        Mask [2];
+} TileSpan;
+
+typedef void (*TileRowRenderer)(const TileSpan* Spans, uint32_t SpanCount, int32_t Offset, uint32_t StartLine, uint32_t LineCount, const uint8_t* Depths);
+
+/* The faster tile renderers (tilerow.h) are for little-endian CPUs and RGB565.
+ * Define NO_TILE_ROWS to do without them. */
+#if !defined(MSB_FIRST) && !defined(USE_OLD_COLOUR_OPS) && !defined(NO_TILE_ROWS) && GREEN_SHIFT_BITS == 6
+#define TILE_ROWS
+#endif
+
+/* How the backdrop is drawn: with its colour alone, or with what is behind it
+ * on the sub-screen: added, subtracted, the same halved ("1_2"), or in its
+ * place (COPY: adding to black). */
+enum Backdrop
+{
+   BACKDROP_ADD = 1,
+   BACKDROP_ADD1_2,
+   BACKDROP_SUB,
+   BACKDROP_SUB1_2,
+   BACKDROP_COPY = 16,
+   BACKDROP_FILL
+};
+
+void DrawBackdrop16(int Kind, uint32_t StartY, uint32_t EndY, uint32_t Left, uint32_t Right, uint32_t Back);
+
+/* A line of the mode 7 background, see DrawMode7Line in tilerow.h */
+typedef struct
+{
+   uint32_t X, Y;                /* where its first pixel is in the map */
+   uint32_t DX, DY;              /* from one pixel to the next */
+   const uint16_t* Colours;
+   uint32_t PriorityMask;        /* 0x80 for the second background, or 0 */
+   uint8_t  Depths [2];
+   uint8_t  Repeat;              /* outside of the map is: 0 = the map again,
+                                  * 2 = nothing, 3 = tile 0, with these: */
+   uint8_t  OutsideLine;         /* the line of that tile */
+   int32_t  OutsideX;            /* and the column for the first pixel */
+   int32_t  OutsideStep;         /* 1, or -1 if flipped */
+} Mode7Line;
+
+/* Math is one of BACKDROP_ADD to BACKDROP_SUB1_2, or 0 for none. */
+void DrawMode7Line16(int Math, const Mode7Line* l, uint32_t Line, uint32_t Left, uint32_t Right);
+
+/* The lines that S9xUpdateScreen draws in one go, see there */
+#ifndef UPDATE_SCREEN_BAND
+#define UPDATE_SCREEN_BAND 8
+#endif
+/* The memory for a band's sub-screen and depths, in GFX.BandBuffer */
+#define BAND_SUBSCREEN_SIZE (UPDATE_SCREEN_BAND * IMAGE_WIDTH * 2)
+#define BAND_DEPTH_SIZE     (UPDATE_SCREEN_BAND * IMAGE_WIDTH)
 #endif

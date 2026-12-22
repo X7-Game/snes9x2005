@@ -1,0 +1,116 @@
+/* access.c: what rendertest needs from a core, as plain functions. run.sh
+ * compiles it into both of the cores, each time with that core's own headers,
+ * so the two may have different structures. */
+#include <string.h>
+
+#include "libretro.h"
+#include "snes9x.h"
+#include "memmap.h"
+#include "ppu.h"
+#include "display.h"
+#include "gfx.h"
+
+static bool environment(unsigned cmd, void* data)
+{
+   (void) cmd;
+   (void) data;
+   return false;
+}
+
+/* The original reads tile maps past the end of the video memory in modes 2 and
+ * 4 to 6. The SNES starts again at the beginning there, so that is what the
+ * test puts behind it: both cores get their video memory from here. */
+#define VRAM_BEYOND 0x2000
+static uint8_t video_memory[0x10000 + VRAM_BEYOND];
+
+static void mirror_vram(void)
+{
+   memcpy(Memory.VRAM + 0x10000, Memory.VRAM, VRAM_BEYOND);
+}
+
+/* Starts the core with an empty cartridge. */
+bool rt_start(void)
+{
+   static uint8_t rom[0x40000];
+   struct retro_game_info game;
+
+   memset(rom, 0xea, sizeof(rom));
+   memcpy(rom + 0x7fc0, "RENDER TEST          ", 21);
+   rom[0x7fd5] = 0x20;                       /* LoROM */
+   rom[0x7fd6] = 0;
+   rom[0x7fd7] = 8;
+   rom[0x7fd8] = 0;
+   rom[0x7fdc] = 0xff;
+   rom[0x7fdd] = 0xff;
+   rom[0x7fde] = 0;
+   rom[0x7fdf] = 0;
+   rom[0x7ffc] = 0x00;
+   rom[0x7ffd] = 0x80;
+   memset(&game, 0, sizeof(game));
+   game.path = "render.sfc";
+   game.data = rom;
+   game.size = sizeof(rom);
+   retro_set_environment(environment);
+   retro_init();
+   if (!retro_load_game(&game))
+      return false;
+   Memory.VRAM = video_memory;
+   return true;
+}
+
+/* New contents for all of the video memory */
+void rt_vram(const uint8_t* data)
+{
+   memcpy(Memory.VRAM, data, 0x10000);
+   mirror_vram();
+   memset(IPPU.TileCached[TILE_2BIT], 0, MAX_2BIT_TILES);
+   memset(IPPU.TileCached[TILE_4BIT], 0, MAX_4BIT_TILES);
+   memset(IPPU.TileCached[TILE_8BIT], 0, MAX_8BIT_TILES);
+}
+
+void rt_write(uint16_t address, uint8_t byte)
+{
+   S9xSetPPU(byte, address);
+   if (address == 0x2118 || address == 0x2119)
+      mirror_vram();
+}
+
+void rt_begin_frame(void)
+{
+   IPPU.RenderThisFrame = true;
+   S9xStartScreenRefresh();
+}
+
+int rt_height(void)
+{
+   return PPU.ScreenHeight;
+}
+
+void rt_line(int line)
+{
+   RenderLine((uint8_t) line);
+}
+
+void rt_end_frame(void)
+{
+   S9xEndScreenRefresh();
+}
+
+/* The picture as the frontend gets it */
+const uint8_t* rt_picture(int* width, int* height, int* pitch)
+{
+   *width = IPPU.RenderedScreenWidth;
+   *height = IPPU.RenderedScreenHeight;
+   *pitch = GFX.Pitch;
+   return GFX.Screen;
+}
+
+/* Fills all that the core draws in with one value, as if it was left over from
+ * an earlier frame. */
+void rt_fill(uint8_t value)
+{
+   memset(GFX.Screen, value, GFX.RealPitch * IMAGE_HEIGHT);
+   memset(GFX.SubScreen, value, GFX.RealPitch * IMAGE_HEIGHT);
+   memset(GFX.ZBuffer, value, GFX.ZPitch * IMAGE_HEIGHT);
+   memset(GFX.SubZBuffer, value, GFX.ZPitch * IMAGE_HEIGHT);
+}
