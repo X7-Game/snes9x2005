@@ -171,6 +171,14 @@ typedef struct
    uint32_t    vCounter;
    uint32_t    vInstCount;
    uint32_t    vSCBRDirty;               /* if SCBR is written, our cached screen pointers need updating */
+
+   /* The recompiler's own state (see fxrec.c) */
+   uint32_t    vRecSZ;                   /* sign and zero flags */
+   uint32_t    vRecOV;                   /* overflow flag, in bit 31 */
+   uint32_t    vRecTag;                  /* where a jump to an unknown address went */
+   int32_t     vRecCount;                /* instructions left (test builds only) */
+   uint32_t    vRecPlanes[2];            /* the color register's low and high nibble as bit planes */
+   uint32_t    vRecNibble[16];           /* every nibble as bit planes */
 } FxRegs_s;
 
 /* GSU registers */
@@ -295,5 +303,8 @@ typedef struct
 #define CFGR USEX8(GSU.pvRegisters[GSU_CFGR])
 #define CLSR USEX8(GSU.pvRegisters[GSU_CLSR])
 
+/* Runs the GSU until it stops or has run nInstructions instructions */
 uint32_t fx_run(uint32_t nInstructions);
+/* The same, always with the interpreter and without filling the ROM buffer first */
+uint32_t fx_interpret(uint32_t nInstructions);
 #endif

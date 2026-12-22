@@ -2,6 +2,7 @@
 
 #include "fxemu.h"
 #include "fxinst.h"
+#include "fxrec.h"
 #include "memmap.h"
 #include <stdlib.h>
 #include <string.h>
@@ -227,6 +228,9 @@ void FxReset(FxInit_s* psFxInfo)
 
    /* Start with a nop in the pipe */
    GSU.vPipe = 0x01;
+
+   /* The ROM may be another one now */
+   fx_recompiler_flush();
 
    fx_readRegisterSpaceForCheck();
    fx_readRegisterSpaceForUse();

@@ -13,10 +13,23 @@
  * Options:
  *    --seed N        the random seed (default 1)
  *    --cases N       how many cases to run (default 20000)
+ *    --programs N    how many cases in a hundred run programs that look like
+ *                    a game's (loops, branches, plotting, ...) instead of
+ *                    random bytes (default 40)
+ *    --compiled      NEW.so is a build of the recompiler. Its registers have
+ *                    nothing above bit 15 and its flags another form, so
+ *                    only what a program can see is compared.
+ *    --unlimited     run NEW.so without an instruction limit, as games do.
+ *                    Only programs that stop by themselves are compared.
  *    --same-layout   REF.so has the same GSU structure as NEW.so (two
  *                    builds of the same source), not the reference's
- *    --all-opcodes   fail unless every entry of the opcode table ran (NEW.so
- *                    has to be a test build that counts them, see trace.h)
+ *    --all-opcodes   fail unless every entry of the opcode table ran (or,
+ *                    with --compiled, was compiled). NEW.so has to be a test
+ *                    build that counts them, see trace.h.
+ *    --find          run the case that fails again to find the first
+ *                    instruction after which there is a difference (not
+ *                    with --unlimited)
+ *    --dump          print the programs of the case that fails
  *    --quiet         print only the summary line
  *
  * A case resets both emulations, gives them the same registers, ROM and
@@ -91,9 +104,12 @@ typedef struct
    void     (*snap)(const void*, const uint8_t*, GsuSnap*);
    uint8_t* block;
    const unsigned long long* hits;  /* per opcode table entry, or NULL */
+   const unsigned long long* compiled; /* the same: how often it was compiled */
 } Side;
 
 static Side side[2];
+static int compiled, unlimited, find, dump;
+static uint32_t programs = 40;
 
 /* xorshift64* */
 static uint64_t rng_state;
@@ -171,6 +187,325 @@ static void put16(uint8_t* p, uint32_t v)
    p[1] = (uint8_t) (v >> 8);
 }
 
+/* ------------------------------------------------------------------ */
+/* Programs that look like a game's */
+
+#define MAX_PROGRAMS 4
+#define PROGRAM_SIZE 0x400
+
+typedef struct
+{
+   uint8_t  bank;
+   uint16_t at;                     /* where it starts in the bank */
+   uint32_t n;                      /* bytes so far */
+   uint8_t  code[PROGRAM_SIZE + 64];
+} Program;
+
+static Program program[MAX_PROGRAMS];
+static int num_programs;
+
+static void put(Program* p, uint32_t b)
+{
+   if (p->n < PROGRAM_SIZE + 32)
+      p->code[p->n++] = (uint8_t) b;
+}
+
+static uint32_t here(const Program* p)
+{
+   return (p->at + p->n) & 0xffff;
+}
+
+/* A register for a result: seldom one that a loop needs, or R15 */
+static uint32_t any_reg(void)
+{
+   uint32_t r = rnd(16);
+   if (r >= 11 && r != 14 && !chance(4))
+      r = rnd(11);
+   return r;
+}
+
+/* Prefixes: which registers the next instruction reads and writes */
+static void put_prefix(Program* p)
+{
+   uint32_t r = rnd(100);
+   if (r < 30)
+      put(p, 0x20 + any_reg());                       /* with */
+   else if (r < 75)
+   {
+      if (chance(60))
+         put(p, 0xb0 + rnd(16));                      /* from */
+      if (chance(60))
+         put(p, 0x10 + any_reg());                    /* to */
+   }
+}
+
+static void put_alt(Program* p, uint32_t percent)
+{
+   if (chance(percent))
+      put(p, 0x3d + rnd(3));
+}
+
+/* One instruction without more bytes: it can go behind a branch */
+static void put_short(Program* p)
+{
+   static const uint8_t ops[] =
+   {
+      0x03, 0x04, 0x4d, 0x4f, 0x95, 0x96, 0x97, 0x9e, 0xc0, 0x70, 0x9f, 0x4e, 0xef, 0xdf, 0x90, 0x01
+   };
+   uint32_t r = rnd(100);
+   if (r < 12)
+      put(p, 0xd0 + any_reg() % 15);                  /* inc */
+   else if (r < 24)
+      put(p, 0xe0 + any_reg() % 15);                  /* dec */
+   else if (r < 34)
+      put(p, 0x4c);                                   /* plot */
+   else if (r < 46)
+      put(p, 0x50 + rnd(0x20));                       /* add, sub, ... */
+   else if (r < 54)
+      put(p, 0x71 + rnd(0x1f));                       /* and, mult, ... */
+   else if (r < 58)
+      put(p, 0xc1 + rnd(15));                         /* or, xor */
+   else if (r < 66)
+      put(p, (chance(50) ? 0x30 : 0x40) + rnd(12));   /* stw, ldw */
+   else if (r < 74)
+      put(p, chance(50) ? 0x20 + rnd(16) : 0xb0 + rnd(16)); /* with, from */
+   else if (r < 78)
+      put(p, 0x3d + rnd(3));                          /* alt1 - alt3 */
+   else
+      put(p, ops[rnd(sizeof(ops))]);
+}
+
+static void put_items(Program* p, uint32_t n, int depth);
+
+/* Something a program does: a few instructions */
+static void put_item(Program* p, int depth)
+{
+   uint32_t r = rnd(100), k, i, at;
+
+   if (r < 4)                       /* multiply by a fraction */
+   {
+      k = any_reg();
+      if (chance(70))
+         put(p, 0x10 + k);                            /* to */
+      else
+         k = 0;
+      put(p, 0x9f);                                   /* fmult */
+      if (chance(50))
+         put(p, 0x20 + k);                            /* with */
+      else
+      {
+         put(p, 0xb0 + k);                            /* from */
+         if (chance(50))
+            put(p, 0x10 + any_reg());                 /* to */
+      }
+      put(p, 0x04);                                   /* rol */
+   }
+   else if (r < 34)                 /* arithmetic */
+   {
+      put_prefix(p);
+      put_alt(p, 30);
+      put_short(p);
+   }
+   else if (r < 40)                 /* a constant */
+   {
+      k = any_reg();
+      if (k == 15 || k == 13)
+         k = 0;
+      put(p, 0xf0 + k);
+      put(p, rnd(256));
+      put(p, rnd(256));
+   }
+   else if (r < 44)
+   {
+      k = any_reg();
+      put(p, 0xa0 + (k == 15 ? 0 : k));
+      put(p, rnd(256));
+   }
+   else if (r < 52)                 /* memory, with the pointer moving on */
+   {
+      k = rnd(12);
+      if (chance(50))
+         put(p, 0x10 + any_reg());
+      put_alt(p, 25);
+      put(p, (chance(50) ? 0x30 : 0x40) + k);
+      for (i = rnd(3); i; i--)
+         put(p, 0xd0 + k);
+      if (chance(20))
+         put(p, 0x90);                                /* sbk */
+   }
+   else if (r < 58)                 /* lms, sms, lm, sm */
+   {
+      k = any_reg();
+      put(p, 0x3d + rnd(3));
+      i = chance(50) ? 0xa0 : 0xf0;
+      put(p, i + (k == 15 && p->code[p->n - 1] != 0x3e ? 0 : k));
+      put(p, rnd(256));
+      if (i == 0xf0)
+         put(p, rnd(256));
+   }
+   else if (r < 66)                 /* read the ROM */
+   {
+      if (chance(70))
+      {
+         put(p, 0x2e);                                /* with r14 */
+         put(p, 0x50 + rnd(12));
+      }
+      else if (chance(50))
+         put(p, 0xde);                                /* inc r14 */
+      if (chance(12))
+      {
+         put(p, 0xb0 + rnd(16));
+         put(p, 0x3f);
+         put(p, 0xdf);                                /* romb */
+      }
+      if (chance(40))
+         put(p, 0xdf);                                /* getc */
+      else
+      {
+         put_prefix(p);
+         put_alt(p, 40);
+         put(p, 0xef);
+      }
+   }
+   else if (r < 78)                 /* draw */
+   {
+      if (chance(30))
+      {
+         put(p, 0xb0 + rnd(16));
+         put(p, 0x4e);                                /* color */
+      }
+      for (i = 1 + (chance(50) ? rnd(12) : 0); i; i--)
+         put(p, 0x4c);
+      if (chance(30))
+         put(p, chance(50) ? 0xd2 : 0xe2);            /* inc r2, dec r2 */
+      if (chance(8))
+      {
+         put(p, 0x3d);
+         put(p, 0x4c);                                /* rpix */
+      }
+      if (chance(6))
+      {
+         put(p, 0xb0 + rnd(16));
+         put(p, 0x3d);
+         put(p, 0x4e);                                /* cmode */
+      }
+      if (chance(4))
+      {
+         put(p, 0xb0 + rnd(16));
+         put(p, 0x3e);
+         put(p, 0xdf);                                /* ramb */
+      }
+   }
+   else if (r < 90)                 /* compare and skip something */
+   {
+      if (chance(70))
+      {
+         put(p, 0xb0 + rnd(16));
+         put(p, chance(50) ? 0x3f : 0x3e);
+         put(p, 0x60 + rnd(16));
+      }
+      put(p, 0x05 + rnd(11));
+      at = p->n;
+      put(p, 0);
+      put_short(p);                                   /* always runs */
+      put_items(p, 1 + rnd(3), depth + 1);
+      if (p->n - at - 1 < 128)
+         p->code[at] = (uint8_t) (p->n - at - 1);
+   }
+   else if (depth < 2)              /* a loop */
+   {
+      if (chance(60))
+      {
+         put(p, 0xfc);                                /* iwt r12 */
+         put(p, 1 + rnd(12));
+         put(p, 0);
+         if (chance(50))
+            put(p, 0x02);                             /* cache */
+         if (chance(50))
+         {
+            put(p, 0x2f);
+            put(p, 0x1d);                             /* move r13,r15 */
+         }
+         else
+         {
+            put(p, 0xfd);                             /* iwt r13 */
+            k = here(p) + 2;
+            put(p, k & 0xff);
+            put(p, k >> 8);
+         }
+         put_items(p, 1 + rnd(5), depth + 1);
+         put(p, 0x3c);
+         put_short(p);
+      }
+      else
+      {
+         k = 9 + rnd(3);
+         put(p, 0xa0 + k);
+         put(p, 1 + rnd(10));
+         at = p->n;
+         put_items(p, 1 + rnd(4), depth + 1);
+         put(p, 0xe0 + k);
+         put(p, 0x08);                                /* bne */
+         k = at - (p->n + 1);
+         if ((int32_t) k >= -128)
+            put(p, k & 0xff);
+         else
+            put(p, 1);
+         put_short(p);
+      }
+   }
+}
+
+static void put_items(Program* p, uint32_t n, int depth)
+{
+   while (n-- && p->n < PROGRAM_SIZE - 100)
+      put_item(p, depth);
+}
+
+static size_t rom_offset(uint32_t bank, uint32_t at)
+{
+   bank &= 0x7f;
+   if (bank >= 0x40)
+      return ((size_t) (bank % ROM_BANKS) << 16) + at;
+   return ((size_t) (bank % (ROM_BANKS * 2)) << 16) + 0x200000 + at;
+}
+
+static void make_program(Program* p)
+{
+   uint32_t call = 0;
+
+   p->bank = (uint8_t) rnd(0x60);
+   p->at   = (uint16_t) rnd(0x10000 - PROGRAM_SIZE - 64);
+   p->n    = 0;
+   put_items(p, 1 + rnd(14), 0);
+   if (chance(30))                  /* call a subroutine behind the end */
+   {
+      put(p, 0x94);                                   /* link #4 */
+      put(p, 0xff);                                   /* iwt r15 */
+      call = p->n;
+      put(p, 0);
+      put(p, 0);
+      put_short(p);
+      put_items(p, 1 + rnd(4), 0);
+   }
+   put(p, 0x00);                                      /* stop */
+   put_short(p);
+   if (call)
+   {
+      p->code[call]     = (uint8_t) here(p);
+      p->code[call + 1] = (uint8_t) (here(p) >> 8);
+      put_items(p, 1 + rnd(4), 1);
+      put(p, 0x9b);                                   /* jmp r11 */
+      put_short(p);
+   }
+   put(p, 0x00);
+   put(p, 0x01);
+   memcpy(side[0].block + ROM_AT + rom_offset(p->bank, p->at), p->code, p->n);
+   memcpy(side[1].block + ROM_AT + rom_offset(p->bank, p->at), p->code, p->n);
+}
+
+/* ------------------------------------------------------------------ */
+
 /* What both emulations are told to do before the next FxEmulate call */
 typedef struct
 {
@@ -245,8 +580,29 @@ static void make_step(Step* s, const uint8_t* regs_now, int first)
    if (chance(5))
       s->flush_cache = 1;
 
+   if (num_programs)
+   {
+      const Program* p = &program[rnd((uint32_t) num_programs)];
+      if (first || chance(60))
+      {
+         /* The registers a program would get: what is random here is
+          * whether they are even, and small */
+         for (i = 0; i < 15; i++)
+            put16(&s->regs[i * 2], chance(30) ? rnd(256) : chance(50) ? rnd(0x10000) : rnd(0x8000) * 2);
+         put16(&s->regs[REG_SFR], rnd(16) << 1);
+      }
+      s->regs[REG_PBR] = p->bank;
+      put16(&s->regs[30], p->at + (chance(10) ? rnd(p->n) : 0));
+      s->regs[REG_SCMR] |= 0x18;
+      s->regs[REG_SFR] |= SFR_G;
+      if (first && chance(90))
+         s->regs[REG_ROMBR] = (uint8_t) rnd(0x60);
+   }
+
    r = rnd(100);
-   if (r < 30)
+   if (num_programs && r < 70)
+      s->count = 65536;
+   else if (r < 30)
       s->count = 1 + rnd(64);
    else if (r < 70)
       s->count = 64 + rnd(4096);
@@ -254,7 +610,7 @@ static void make_step(Step* s, const uint8_t* regs_now, int first)
       s->count = 4096 + rnd(61440);
 }
 
-static int32_t run_step(Side* sd, const Step* s)
+static int32_t run_step(Side* sd, const Step* s, uint32_t count)
 {
    memcpy(sd->block + REG_AT, s->regs, REG_SIZE);
    if (s->flush_cache)
@@ -263,7 +619,26 @@ static int32_t run_step(Side* sd, const Step* s)
       sd->dirty_scbr();
    if (s->update_ram_bank)
       sd->update_ram_bank(s->regs[REG_RAMBR]);
-   return sd->emulate(s->count);
+   return sd->emulate(count);
+}
+
+/* What a program cannot see does not have to be the same */
+static void only_visible(GsuSnap* s)
+{
+   int i;
+   for (i = 0; i < 16; i++)
+      s->reg[i] &= 0xffff;
+   s->color       &= 0xff;
+   s->plot_option &= 0xffff;
+   s->last_ram    &= 0xffff;
+   s->sign        &= 0x8000;
+   s->zero         = (s->zero & 0xffff) != 0;
+   s->carry       &= 1;
+   s->overflow     = s->overflow >= 0x8000 || s->overflow < -0x8000;
+   if (!(s->status & SFR_G))
+      s->rom_buffer = 0;            /* read again when the GSU starts */
+   if (unlimited)
+      s->counter = 0;
 }
 
 #define SNAP_DIFF(field, fmt) \
@@ -345,8 +720,14 @@ static void print_memory_diff(void)
    }
 }
 
-/* Runs one case. Returns the number of calls made, or -1 on a difference. */
-static int run_case(uint64_t seed, uint64_t n, int quiet)
+/* The call that showed a difference */
+static int bad_call;
+static uint32_t bad_count;
+static int show_path;
+
+/* Runs one case. Returns the number of calls made, or -1 on a difference.
+ * If last_call is not -1, the case ends with that call, with this count. */
+static int run_case(uint64_t seed, uint64_t n, int quiet, int last_call, uint32_t last_count)
 {
    FxInit init[2];
    Step step;
@@ -354,10 +735,11 @@ static int run_case(uint64_t seed, uint64_t n, int quiet)
 
    seed_rng(seed, n);
 
-   /* Now and then all new ROM, otherwise a few new stretches of code */
+   /* Now and then all new ROM, otherwise a few new stretches of code. A run
+    * without a limit has to meet a STOP soon. */
    if (n == 0 || rnd(256) == 0)
    {
-      fill_code(side[0].block + ROM_AT, ROM_SIZE, 1 + rnd(6));
+      fill_code(side[0].block + ROM_AT, ROM_SIZE, unlimited ? 100 : 1 + rnd(6));
       memcpy(side[1].block + ROM_AT, side[0].block + ROM_AT, ROM_SIZE);
    }
    else
@@ -365,7 +747,7 @@ static int run_case(uint64_t seed, uint64_t n, int quiet)
       for (i = 0; i < 16; i++)
       {
          uint32_t at = rnd(ROM_SIZE - 0x200);
-         fill_code(side[0].block + ROM_AT + at, 0x200, rnd(12));
+         fill_code(side[0].block + ROM_AT + at, 0x200, unlimited ? 100 : rnd(12));
          memcpy(side[1].block + ROM_AT + at, side[0].block + ROM_AT + at, 0x200);
       }
    }
@@ -383,6 +765,11 @@ static int run_case(uint64_t seed, uint64_t n, int quiet)
       memcpy(side[1].block + CMP_AT, side[0].block + CMP_AT, CMP_SIZE);
    }
 
+   num_programs = 0;
+   if (chance(programs))
+      for (num_programs = 1 + (int) rnd(MAX_PROGRAMS), i = 0; i < num_programs; i++)
+         make_program(&program[i]);
+
    for (k = 0; k < 2; k++)
    {
       init[k].pvRegisters = side[k].block + REG_AT;
@@ -394,6 +781,8 @@ static int run_case(uint64_t seed, uint64_t n, int quiet)
    }
 
    calls = 1 + rnd(12);
+   if (last_call >= 0)
+      calls = last_call + 1;
    for (i = 0; i < calls; i++)
    {
       GsuSnap snap[2];
@@ -401,17 +790,64 @@ static int run_case(uint64_t seed, uint64_t n, int quiet)
       int bad;
 
       make_step(&step, side[0].block + REG_AT, i == 0);
+      if (i == last_call)
+         step.count = last_count;
+      if (unlimited)
+      {
+         /* Does it stop at all? */
+         ret[1] = run_step(&side[1], &step, 100000);
+         if (side[1].block[REG_AT + REG_SFR] & SFR_G)
+         {
+            memcpy(side[0].block + CMP_AT, side[1].block + CMP_AT, CMP_SIZE);
+            return i;
+         }
+         run_step(&side[0], &step, ~(uint32_t) 0);
+         ret[0] = ret[1];
+      }
+      else
+         for (k = 0; k < 2; k++)
+            ret[k] = run_step(&side[k], &step, step.count);
       for (k = 0; k < 2; k++)
       {
-         ret[k] = run_step(&side[k], &step);
          side[k].snap(side[k].gsu, side[k].block, &snap[k]);
+         if (compiled)
+            only_visible(&snap[k]);
+      }
+
+      if (show_path && i == last_call)
+      {
+         printf("   %5u  %04x: %02x  ", last_count, (snap[1].reg[15] - 1) & 0xffff, snap[1].pipe);
+         for (k = 0; k < 15; k++)
+            printf(" %04x", snap[1].reg[k] & 0xffff);
+         printf("  %c%c%c%c\n", snap[1].sign & 0x8000 ? 'S' : '-', snap[1].zero & 0xffff ? '-' : 'Z',
+               snap[1].carry & 1 ? 'C' : '-', snap[1].overflow >= 0x8000 || snap[1].overflow < -0x8000 ? 'V' : '-');
+         return 0;
       }
 
       bad = ret[0] != ret[1];
       bad |= memcmp(&snap[0], &snap[1], sizeof(GsuSnap)) != 0;
       bad |= memcmp(side[0].block + CMP_AT, side[1].block + CMP_AT, CMP_SIZE) != 0;
+      if (last_call >= 0 && i == last_call && !quiet && !bad)
+      {
+         /* Where the GSU is before the instruction that goes wrong */
+         uint32_t at = (snap[1].reg[15] - 1) & 0xffff, bank = snap[1].prg_bank;
+         const uint8_t* code = bank >= 0x70 && bank < 0x74
+            ? side[1].block + RAM_AT + ((bank % RAM_BANKS) << 16) : side[1].block + ROM_AT + rom_offset(bank, 0);
+         printf("   before it: PBR %02x R15 %04x pipe %02x, from %04x:", bank, snap[1].reg[15] & 0xffff,
+               snap[1].pipe, (at - 12) & 0xffff);
+         for (k = -12; k < 8; k++)
+            printf(k == 0 ? " [%02x]" : " %02x", code[(at + (uint32_t) k) & 0xffff]);
+         printf("\n   SFR %04x s r%d d r%d sign %04x zero %d carry %d overflow %d last RAM %04x\n",
+               snap[1].status & 0xffff, snap[1].sreg, snap[1].dreg, snap[1].sign & 0x8000, !(snap[1].zero & 0xffff),
+               snap[1].carry, snap[1].overflow != 0, snap[1].last_ram & 0xffff);
+         for (k = 0; k < 16; k++)
+            printf("%s%04x", k ? " " : "   registers ", snap[1].reg[k] & 0xffff);
+         printf("\n");
+      }
       if (bad)
       {
+         bad_call  = i;
+         bad_count = step.count;
          if (!quiet)
          {
             printf("DIFFERENT: seed %llu case %llu call %d (count %u, PBR %02x, R15 %04x, SFR %04x)\n",
@@ -421,11 +857,57 @@ static int run_case(uint64_t seed, uint64_t n, int quiet)
                printf("   return value   new %d  ref %d\n", ret[0], ret[1]);
             print_snap_diff(&snap[0], &snap[1]);
             print_memory_diff();
+            for (k = 0; dump && k < num_programs; k++)
+            {
+               uint32_t j;
+               printf("program %d at %02x:%04x, %u bytes\n", k, program[k].bank, program[k].at, program[k].n);
+               for (j = 0; j < program[k].n; j++)
+                  printf("%02x%s", program[k].code[j], j % 32 == 31 || j == program[k].n - 1 ? "\n" : " ");
+            }
          }
          return -1;
       }
    }
    return calls;
+}
+
+/* After a failure: looks for the smallest count that shows it */
+static void find_first(uint64_t seed, uint64_t n, const uint8_t* saved)
+{
+   uint32_t good = 0, bad = bad_count;
+   int call = bad_call, k;
+
+   while (bad - good > 1)
+   {
+      uint32_t mid = good + (bad - good) / 2;
+      for (k = 0; k < 2; k++)
+         memcpy(side[k].block + CMP_AT, saved, CMP_SIZE);
+      if (run_case(seed, n, 1, call, mid) < 0 && bad_call == call)
+         bad = mid;
+      else
+         good = mid;
+   }
+   if (dump)
+   {
+      uint32_t c;
+      printf("the way there (count, address: instruction, r0 - r14, flags):\n");
+      show_path = 1;
+      for (c = bad > 100 ? bad - 100 : 0; c <= bad; c++)
+      {
+         for (k = 0; k < 2; k++)
+            memcpy(side[k].block + CMP_AT, saved, CMP_SIZE);
+         run_case(seed, n, 1, call, c);
+      }
+      show_path = 0;
+   }
+   printf("first different after %u instructions of call %d:\n", bad, call);
+   for (k = 0; k < 2; k++)
+      memcpy(side[k].block + CMP_AT, saved, CMP_SIZE);
+   run_case(seed, n, 0, call, good);
+   for (k = 0; k < 2; k++)
+      memcpy(side[k].block + CMP_AT, saved, CMP_SIZE);
+   dump = 0;
+   run_case(seed, n, 0, call, bad);
 }
 
 static void* need(void* lib, const char* path, const char* name)
@@ -455,6 +937,7 @@ static void load(Side* sd, const char* path)
    sd->update_ram_bank = (void (*)(uint8_t)) need(lib, path, "fx_updateRamBank");
    sd->gsu             = need(lib, path, "GSU");
    sd->hits            = (const unsigned long long*) dlsym(lib, "gsu_test_hits");
+   sd->compiled        = (const unsigned long long*) dlsym(lib, "gsu_test_compiled");
    sd->block           = (uint8_t*) malloc(BLOCK_SIZE);
    if (!sd->block)
    {
@@ -467,11 +950,13 @@ static void load(Side* sd, const char* path)
 int main(int argc, char** argv)
 {
    static const char usage[] =
-      "usage: gsutest NEW.so REF.so [--seed N] [--cases N] [--same-layout] [--all-opcodes] [--quiet]\n";
+      "usage: gsutest NEW.so REF.so [--seed N] [--cases N] [--programs N] [--compiled] [--unlimited]\n"
+      "               [--same-layout] [--all-opcodes] [--find] [--dump] [--quiet]\n";
    uint64_t seed = 1, cases = 20000, n, calls = 0;
    int same_layout = 0, all_opcodes = 0, quiet = 0, i;
    const char* paths[2] = { NULL, NULL };
    int npaths = 0;
+   uint8_t* saved = NULL;
 
    for (i = 1; i < argc; i++)
    {
@@ -479,6 +964,16 @@ int main(int argc, char** argv)
          seed = strtoull(argv[++i], NULL, 0);
       else if (!strcmp(argv[i], "--cases") && i + 1 < argc)
          cases = strtoull(argv[++i], NULL, 0);
+      else if (!strcmp(argv[i], "--programs") && i + 1 < argc)
+         programs = (uint32_t) strtoul(argv[++i], NULL, 0);
+      else if (!strcmp(argv[i], "--compiled"))
+         compiled = 1;
+      else if (!strcmp(argv[i], "--unlimited"))
+         unlimited = 1;
+      else if (!strcmp(argv[i], "--find"))
+         find = 1;
+      else if (!strcmp(argv[i], "--dump"))
+         dump = 1;
       else if (!strcmp(argv[i], "--same-layout"))
          same_layout = 1;
       else if (!strcmp(argv[i], "--all-opcodes"))
@@ -504,11 +999,19 @@ int main(int argc, char** argv)
    side[0].snap = gsusnap_new;
    side[1].snap = same_layout ? gsusnap_new : gsusnap_ref;
 
+   if (find && !unlimited)
+      saved = (uint8_t*) malloc(CMP_SIZE);
+
    for (n = 0; n < cases; n++)
    {
-      int c = run_case(seed, n, quiet);
+      int c;
+      if (saved)
+         memcpy(saved, side[1].block + CMP_AT, CMP_SIZE);
+      c = run_case(seed, n, quiet, -1, 0);
       if (c < 0)
       {
+         if (saved)
+            find_first(seed, n, saved);
          printf("gsutest: FAILED at case %llu of seed %llu (%s against %s)\n",
                (unsigned long long) n, (unsigned long long) seed, paths[0], paths[1]);
          return 1;
@@ -518,19 +1021,21 @@ int main(int argc, char** argv)
    if (side[0].hits)
    {
       /* ALT0, ALT1, ALT2, ALT3: the table index is these two flags and the opcode */
+      const unsigned long long* hits = compiled ? side[0].compiled : side[0].hits;
+      const char* what = compiled ? "compiled" : "run";
       unsigned long long total = 0;
       int missing = 0;
       for (i = 0; i < 1024; i++)
       {
-         total += side[0].hits[i];
-         if (!side[0].hits[i])
+         total += hits[i];
+         if (!hits[i])
          {
             if (!quiet)
-               printf("   never run: opcode %02x with ALT%d\n", i & 0xff, i >> 8);
+               printf("   never %s: opcode %02x with ALT%d\n", what, i & 0xff, i >> 8);
             missing++;
          }
       }
-      printf("gsutest: %llu instructions run, %d of 1024 opcode table entries reached\n", total, 1024 - missing);
+      printf("gsutest: %llu instructions %s, %d of 1024 opcode table entries reached\n", total, what, 1024 - missing);
       if (missing && all_opcodes)
       {
          printf("gsutest: FAILED, not every opcode was tested\n");

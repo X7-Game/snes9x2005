@@ -4,9 +4,29 @@
 #include <string.h>
 #include "snes9x.h"
 #include "cheats.h"
+#include "fxrec.h"
 #include "memmap.h"
 
 extern SCheatData Cheat;
+
+static void WriteByte(uint8_t byte, uint32_t address)
+{
+   uint8_t* ptr = Memory.Map [(address >> MEMMAP_SHIFT) & MEMMAP_MASK];
+
+   if (ptr < (uint8_t*) MAP_LAST)
+   {
+      S9xSetByte(byte, address);
+      return;
+   }
+   ptr += address & 0xffff;
+   if (*ptr != byte)
+   {
+      *ptr = byte;
+      /* It may be code that the GSU recompiler has compiled */
+      if (ptr >= Memory.ROM && ptr < Memory.ROM + MAX_ROM_SIZE)
+         fx_recompiler_flush();
+   }
+}
 
 void S9xInitCheatData(void)
 {
@@ -74,15 +94,7 @@ void S9xRemoveCheat(uint32_t which1)
 {
    if (Cheat.c [which1].saved)
    {
-      uint32_t address = Cheat.c [which1].address;
-
-      int32_t block = (address >> MEMMAP_SHIFT) & MEMMAP_MASK;
-      uint8_t* ptr = Memory.Map [block];
-
-      if (ptr >= (uint8_t*) MAP_LAST)
-         ptr[address & 0xffff] = Cheat.c [which1].saved_byte;
-      else
-         S9xSetByte(Cheat.c [which1].saved_byte, address);
+      WriteByte(Cheat.c [which1].saved_byte, Cheat.c [which1].address);
       /* Unsave the address for the next call to S9xRemoveCheat. */
       Cheat.c [which1].saved = false;
    }
@@ -90,20 +102,10 @@ void S9xRemoveCheat(uint32_t which1)
 
 void S9xApplyCheat(uint32_t which1)
 {
-   int32_t block;
-   uint8_t *ptr;
-   uint32_t address = Cheat.c [which1].address;
-
    if (!Cheat.c [which1].saved)
-      Cheat.c [which1].saved_byte = S9xGetByte(address);
+      Cheat.c [which1].saved_byte = S9xGetByte(Cheat.c [which1].address);
 
-   block = (address >> MEMMAP_SHIFT) & MEMMAP_MASK;
-   ptr   = Memory.Map [block];
-
-   if (ptr >= (uint8_t*) MAP_LAST)
-      ptr[address & 0xffff] = Cheat.c [which1].byte;
-   else
-      S9xSetByte(Cheat.c [which1].byte, address);
+   WriteByte(Cheat.c [which1].byte, Cheat.c [which1].address);
    Cheat.c [which1].saved = true;
 }
 

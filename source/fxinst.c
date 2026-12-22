@@ -2,6 +2,7 @@
 
 #include "fxemu.h"
 #include "fxinst.h"
+#include "fxrec.h"
 #include <string.h>
 #include <retro_inline.h>
 
@@ -286,6 +287,16 @@ enum
 
 uint32_t fx_run(uint32_t nInstructions)
 {
+   GSU.vRomBuffer = ROM(R14);
+#ifdef FX_RECOMPILER
+   if (FX_REC_CAN_RUN(nInstructions) && fx_recompiler_ready())
+      return fx_run_recompiled(nInstructions);
+#endif
+   return fx_interpret(nInstructions);
+}
+
+uint32_t fx_interpret(uint32_t nInstructions)
+{
 #ifdef FX_THREADED
 #define FX_ENTRY(n) &&l_##n,
    static void* optab[1024] = { FX_OPCODES(FX_ENTRY) };
@@ -314,7 +325,7 @@ uint32_t fx_run(uint32_t nInstructions)
    const uint8_t* prg  = g->pvPrgBank;
    uint8_t*  ram       = g->pvRamBank;
    const uint8_t* rom  = g->pvRomBank;
-   uint32_t  rombuf;
+   uint32_t  rombuf    = g->vRomBuffer;
    uint32_t  count     = nInstructions;
 
 /* Clear the flags an instruction prefix sets, and its register choice */
@@ -359,7 +370,6 @@ uint32_t fx_run(uint32_t nInstructions)
 #define NEXT() goto fx_next
 #endif
 
-   RD14();
    if (!(sfr & FLG_G))
       goto fx_out;
 

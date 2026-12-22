@@ -18,6 +18,7 @@ SOURCES_C := \
 	$(CORE_DIR)/dsp1.c \
 	$(CORE_DIR)/fxemu.c \
 	$(CORE_DIR)/fxinst.c \
+	$(CORE_DIR)/fxrec.c \
 	$(CORE_DIR)/gfx.c \
 	$(CORE_DIR)/getset.c \
 	$(CORE_DIR)/globals.c \
