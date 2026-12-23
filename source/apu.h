@@ -129,7 +129,7 @@ extern void (*S9xApuOpcodes [256])(void);
 #else
 #include "apu_blargg.h"
 #define ONE_APU_CYCLE 21
-#define APU_EXECUTE1() do {} while(0)
 #define APU_EXECUTE()  do {} while(0)
+#define APU_EXECUTE_TO_EVENT() do {} while(0)
 
 #endif

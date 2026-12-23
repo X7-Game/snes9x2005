@@ -47,6 +47,7 @@ ifeq ($(USE_BLARGG_APU),1)
 else
 	SOURCES_C += \
 		$(CORE_DIR)/apu.c \
+		$(CORE_DIR)/apuloop.c \
 		$(CORE_DIR)/soundux.c \
 		$(CORE_DIR)/spc700.c
 endif

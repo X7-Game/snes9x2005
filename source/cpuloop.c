@@ -125,22 +125,18 @@ static void run_apu(SLoop* F)
       return;
 
    last = F->limit - end[-1];
-   while (APU.Cycles <= last)
+   if (APU.Cycles > last)
+      return;
+   S9xAPULoop(last);
+   if (unlikely(!IAPU.APUExecuting))
    {
-      int32_t cycles = APU.Cycles;
-
-      APU_EXECUTE1();
-      if (unlikely(!IAPU.APUExecuting))
-      {
-         /* It stopped itself, in its turn before this instruction: */
-         while (F->limit - *entry < cycles)
-            entry++;
-         last = F->limit - *entry;
-         /* it goes on to the end of its turn, and doesn't get another */
-         while (APU.Cycles <= last)
-            APU_EXECUTE1();
-         return;
-      }
+      /* It stopped itself, in its turn before this instruction: */
+      while (F->limit - *entry < S9xAPUStopped)
+         entry++;
+      last = F->limit - *entry;
+      /* it goes on to the end of its turn, and doesn't get another */
+      if (APU.Cycles <= last)
+         S9xAPULoop(last);
    }
 }
 
@@ -311,15 +307,7 @@ static void wait_for_event(SLoop* F)
 {
    run_apu(F);
    CPU.Cycles = CPU.NextEvent;
-   if (IAPU.APUExecuting)
-   {
-      ICPU.CPUExecuting = false;
-      do
-      {
-         APU_EXECUTE1();
-      } while (APU.Cycles < CPU.NextEvent);
-      ICPU.CPUExecuting = true;
-   }
+   APU_EXECUTE_TO_EVENT();
 }
 
 /* The CPU went back to where it last read RAM, without having written to

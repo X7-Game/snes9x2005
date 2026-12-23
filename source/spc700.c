@@ -10,6 +10,8 @@
 #include "apu.h"
 #include "apumem.h"
 
+#ifndef APU_LOOP /* see spc700.h */
+
 int8_t   Int8 = 0;
 int16_t  Int16 = 0;
 int32_t  Int32 = 0;
@@ -2423,4 +2425,22 @@ void (*S9xApuOpcodes[256])(void) =
    ApuF0, ApuF1, ApuF2, ApuF3, ApuF4, ApuF5, ApuF6, ApuF7,
    ApuF8, ApuF9, ApuFA, ApuFB, ApuFC, ApuFD, ApuFE, ApuFF
 };
+
+int32_t S9xAPUStopped;
+
+void S9xAPULoop(int32_t last)
+{
+   bool executing = IAPU.APUExecuting;
+
+   do
+   {
+      S9xAPUStopped = APU.Cycles;
+      APU.Cycles += S9xAPUCycles[*IAPU.PC];
+      (*S9xApuOpcodes[*IAPU.PC])();
+      if (APU.Cycles <= S9xAPUStopped)
+         break; /* on to the next event, which should have come before this */
+   } while (APU.Cycles <= last && IAPU.APUExecuting == executing);
+}
+
+#endif /* APU_LOOP */
 #endif

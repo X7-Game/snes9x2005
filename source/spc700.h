@@ -62,16 +62,35 @@ typedef struct
 /* Needed by ILLUSION OF GAIA */
 #define ONE_APU_CYCLE 21
 
-#define APU_EXECUTE1() \
-{ \
-    APU.Cycles += S9xAPUCycles [*IAPU.PC]; \
-    (*S9xApuOpcodes[*IAPU.PC]) (); \
-}
+/* The APU is one function if the compiler knows labels as values: apuloop.c.
+ * NO_APU_LOOP builds the one with a function for each instruction, spc700.c. */
+#if defined(__GNUC__) && !defined(NO_APU_LOOP)
+#define APU_LOOP
+#endif
+
+/* Run the APU's instructions that begin at "last" or before that: "last" can't
+ * be before APU.Cycles. There are two that end this in any case: one that makes
+ * the APU stop, so that IAPU.APUExecuting isn't true any more (S9xAPUStopped is
+ * the time when it began), and one after which the APU waits just like the main
+ * CPU does. Then the clock goes to the next event. */
+void S9xAPULoop(int32_t last);
+extern int32_t S9xAPUStopped;
 
 #define APU_EXECUTE() \
 if (IAPU.APUExecuting) \
     while (APU.Cycles <= CPU.Cycles) \
-       APU_EXECUTE1();
+       S9xAPULoop(CPU.Cycles);
+
+/* The main CPU waits for its next event. The APU has at least one turn. */
+#define APU_EXECUTE_TO_EVENT() \
+if (IAPU.APUExecuting) \
+{ \
+    ICPU.CPUExecuting = false; \
+    do \
+       S9xAPULoop(APU.Cycles < CPU.NextEvent ? CPU.NextEvent - 1 : APU.Cycles); \
+    while (APU.Cycles < CPU.NextEvent); \
+    ICPU.CPUExecuting = true; \
+}
 
 #endif
 #endif

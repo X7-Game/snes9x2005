@@ -2389,15 +2389,7 @@ static INLINE void CPUShutdown(void)
          CPU.WaitAddress = NULL;
 #ifndef USE_BLARGG_APU
          CPU.Cycles = CPU.NextEvent;
-         if (IAPU.APUExecuting)
-         {
-            ICPU.CPUExecuting = false;
-            do
-            {
-               APU_EXECUTE1();
-            } while (APU.Cycles < CPU.NextEvent);
-            ICPU.CPUExecuting = true;
-         }
+         APU_EXECUTE_TO_EVENT();
 #endif
       }
       else if (CPU.WaitCounter >= 2)
@@ -2429,15 +2421,7 @@ static INLINE void ForceShutdown(void)
    CPU.WaitAddress = NULL;
 #ifndef USE_BLARGG_APU
    CPU.Cycles = CPU.NextEvent;
-   if (IAPU.APUExecuting)
-   {
-      ICPU.CPUExecuting = false;
-      do
-      {
-         APU_EXECUTE1();
-      } while (APU.Cycles < CPU.NextEvent);
-      ICPU.CPUExecuting = true;
-   }
+   APU_EXECUTE_TO_EVENT();
 #endif
 #else
    SA1.Executing = false;
@@ -3782,16 +3766,7 @@ static void OpCB(void)
    {
       CPU.Cycles = CPU.NextEvent;
 #ifndef USE_BLARGG_APU
-      if (IAPU.APUExecuting)
-      {
-         ICPU.CPUExecuting = false;
-         do
-         {
-            APU_EXECUTE1();
-         }
-         while (APU.Cycles < CPU.NextEvent);
-         ICPU.CPUExecuting = true;
-      }
+      APU_EXECUTE_TO_EVENT();
 #endif
    }
 #endif
