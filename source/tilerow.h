@@ -887,6 +887,7 @@ void CopySubScreen16(uint32_t Row)
       uint32_t b = LOADW(s + 4);
       uint32_t c = LOADW(s + 8);
       uint32_t d = LOADW(s + 12);
+      NEW_LINE(p);
       STOREW(p, a);
       STOREW(p + 4, b);
       STOREW(p + 8, c);
@@ -906,78 +907,131 @@ void CopySubScreen16(uint32_t Row)
  * nothing was drawn on (their depth is 0). */
 TILE_INLINE void BackdropColours(const int kind, uint32_t* c01, uint32_t* c23, uint32_t sd, const uint16_t* sub, uint32_t back, uint32_t fixed)
 {
-   *c01 = *c23 = back;
-   if (sd == 0)
-      return;
    if (sd == X4(1))
       *c01 = *c23 = fixed;
    else
    {
       uint32_t s01 = LOADW(sub);
       uint32_t s23 = LOADW(sub + 2);
-      uint32_t m = ((sd & 0x7e7e7e7eu) + 0x7f7f7f7fu) & HIGHS;    /* > 1 */
       if (kind != BACKDROP_COPY)
       {
          s01 = MathSub2(kind, back, s01);
          s23 = MathSub2(kind, back, s23);
       }
-      if (m == HIGHS)
+      if ((((sd & 0x7e7e7e7eu) + 0x7f7f7f7fu) & HIGHS) != HIGHS)     /* not all > 1 */
       {
-         *c01 = s01;
-         *c23 = s23;
-      }
-      else
-      {
+#if defined(__mips_dsp)
+         /* A branch for each pixel would often go the wrong way. */
+         typedef int16_t v2 __attribute__((vector_size(4)));
+         const v2 zero = {0, 0}, one = {1, 1};
+         const v2 d01 = (v2) LOWER_BYTES(sd), d23 = (v2) UPPER_BYTES(sd);
+         __builtin_mips_cmp_lt_ph(one, d01);
+         s01 = (uint32_t) __builtin_mips_pick_ph((v2) s01, (v2) fixed);
+         __builtin_mips_cmp_eq_ph(d01, zero);
+         s01 = (uint32_t) __builtin_mips_pick_ph((v2) back, (v2) s01);
+         __builtin_mips_cmp_lt_ph(one, d23);
+         s23 = (uint32_t) __builtin_mips_pick_ph((v2) s23, (v2) fixed);
+         __builtin_mips_cmp_eq_ph(d23, zero);
+         s23 = (uint32_t) __builtin_mips_pick_ph((v2) back, (v2) s23);
+#else
 #define PICK(d, s) ((d) == 0 ? back : (d) == 1 ? fixed : (s))
-         *c01 = (PICK(sd & 0xff, s01) & 0xffff) | (PICK((sd >> 8) & 0xff, s01) & 0xffff0000u);
-         *c23 = (PICK((sd >> 16) & 0xff, s23) & 0xffff) | (PICK(sd >> 24, s23) & 0xffff0000u);
+         s01 = (PICK(sd & 0xff, s01) & 0xffff) | (PICK((sd >> 8) & 0xff, s01) & 0xffff0000u);
+         s23 = (PICK((sd >> 16) & 0xff, s23) & 0xffff) | (PICK(sd >> 24, s23) & 0xffff0000u);
 #undef PICK
+#endif
       }
+      *c01 = s01;
+      *c23 = s23;
    }
+}
+
+/* Those of 4 pixels that have bit 7 of their byte set in v */
+TILE_INLINE void DrawBackdrop4(const int kind, uint32_t v, uint32_t sd, uint16_t* sp, uint32_t back, uint32_t fixed)
+{
+   uint32_t c01, c23;
+
+   BackdropColours(kind, &c01, &c23, sd, sp + GFX.Delta, back, fixed);
+   if (v == HIGHS)
+   {
+      STOREW(sp, c01);
+      STOREW(sp + 2, c23);
+   }
+   else
+      StoreSome4(sp, c01, c23, (v << 1) - (v >> 7));
 }
 
 TILE_INLINE void DrawBackdropLines(const int kind, uint32_t StartY, uint32_t EndY, uint32_t Left, uint32_t Right, uint32_t Back)
 {
    uint32_t back = (Back & 0xffff) * 0x10001u;
-   uint32_t first = HeadMask[Left & 3] & HIGHS;
-   uint32_t last = ((Right & 3) ? TailMask[Right & 3] : 0xffffffffu) & HIGHS;
    uint32_t y;
 
    for (y = StartY; y <= EndY; y++)
    {
-      uint32_t fixed = kind == BACKDROP_COPY ? GFX.FixedColours[y & GFX.FixedColourMask] :
-                       MathFixed2(kind, back, GFX.FixedColours[y & GFX.FixedColourMask]);
-      uint32_t offset = y * GFX.PPL;
-      const uint8_t* dp = GFX.ZBuffer + offset + (Left & ~3u);
-      const uint8_t* end = GFX.ZBuffer + offset + ((Right + 3) & ~3u);
-      const uint8_t* sdp = GFX.SubZBuffer + offset + (Left & ~3u);
-      uint16_t* sp = (uint16_t*) GFX.Screen + offset + (Left & ~3u);
-      uint32_t mask = first;
+      const uint32_t fixed = kind == BACKDROP_COPY ? GFX.FixedColours[y & GFX.FixedColourMask] :
+                             MathFixed2(kind, back, GFX.FixedColours[y & GFX.FixedColourMask]);
+      const uint32_t offset = y * GFX.PPL;
+      const uint8_t* dp = GFX.ZBuffer + offset;
+      const uint8_t* sdp = GFX.SubZBuffer + offset;
+      uint16_t* sp = (uint16_t*) GFX.Screen + offset;
+      uint32_t x = Left & ~3u;
 
-      for (;;)
+      while (x < Right)
       {
-         /* bit 7 of each byte: that depth is 0 */
-         uint32_t v = ~OPAQUE4(LOADW(dp)) & mask;
-         dp += 4;
-         if (dp == end)
-            v &= last;
-         if (v)
+         if ((x & 15) || x < Left || Right - x < 16)
          {
-            uint32_t c01, c23;
-            BackdropColours(kind, &c01, &c23, LOADW(sdp), sp + GFX.Delta, back, fixed);
-            if (v == HIGHS)
+            /* bit 7 of each byte: that depth is 0 */
+            uint32_t v = ~OPAQUE4(LOADW(dp + x)) & HIGHS;
+            if (x < Left)
+               v &= HeadMask [Left & 3];
+            if (Right - x < 4)
+               v &= TailMask [Right & 3];
+            if (v)
+               DrawBackdrop4(kind, v, LOADW(sdp + x), sp + x, back, fixed);
+            x += 4;
+         }
+         else
+         {
+            /* 16 pixels: a line of the data cache */
+            const uint32_t d0 = LOADW(dp + x);
+            const uint32_t d1 = LOADW(dp + x + 4);
+            const uint32_t d2 = LOADW(dp + x + 8);
+            const uint32_t d3 = LOADW(dp + x + 12);
+            const uint32_t s0 = LOADW(sdp + x);
+            const uint32_t s1 = LOADW(sdp + x + 4);
+            const uint32_t s2 = LOADW(sdp + x + 8);
+            const uint32_t s3 = LOADW(sdp + x + 12);
+            uint16_t* p = sp + x;
+
+            x += 16;
+            /* nothing in front, and nothing on the sub-screen */
+            if (!(d0 | d1 | d2 | d3 | (s0 ^ X4(1)) | (s1 ^ X4(1)) | (s2 ^ X4(1)) | (s3 ^ X4(1))))
             {
-               STOREW(sp, c01);
-               STOREW(sp + 2, c23);
+               NEW_LINE(p);
+               STOREW(p, fixed);
+               STOREW(p + 2, fixed);
+               STOREW(p + 4, fixed);
+               STOREW(p + 6, fixed);
+               STOREW(p + 8, fixed);
+               STOREW(p + 10, fixed);
+               STOREW(p + 12, fixed);
+               STOREW(p + 14, fixed);
             }
             else
-               StoreSome4(sp, c01, c23, (v << 1) - (v >> 7));
+            {
+               const uint32_t v0 = ~OPAQUE4(d0) & HIGHS;
+               const uint32_t v1 = ~OPAQUE4(d1) & HIGHS;
+               const uint32_t v2 = ~OPAQUE4(d2) & HIGHS;
+               const uint32_t v3 = ~OPAQUE4(d3) & HIGHS;
+               if (v0)
+                  DrawBackdrop4(kind, v0, s0, p, back, fixed);
+               if (v1)
+                  DrawBackdrop4(kind, v1, s1, p + 4, back, fixed);
+               if (v2)
+                  DrawBackdrop4(kind, v2, s2, p + 8, back, fixed);
+               if (v3)
+                  DrawBackdrop4(kind, v3, s3, p + 12, back, fixed);
+            }
          }
-         if (dp == end)
-            break;
-         sdp += 4;
-         sp += 4;
-         mask = HIGHS;
       }
    }
 }
