@@ -261,7 +261,9 @@ enum Backdrop
    BACKDROP_FILL
 };
 
+void FillBackdrop16(uint8_t* Screen, int Kind, uint32_t StartY, uint32_t EndY, uint32_t Left, uint32_t Right, uint32_t Back);
 void DrawBackdrop16(int Kind, uint32_t StartY, uint32_t EndY, uint32_t Left, uint32_t Right, uint32_t Back);
+void CopySubScreen16(uint32_t Line);
 
 /* A line of the mode 7 background, see DrawMode7Line in tilerow.h */
 typedef struct

@@ -31,6 +31,7 @@
 typedef uint32_t __attribute__((may_alias)) tile_u32;
 typedef struct { uint32_t v; } __attribute__((packed, may_alias)) tile_u32u;
 #define LOADW(p)      (*(const tile_u32*)(p))
+#define STOREW(p, x)  (*(tile_u32*)(p) = (x))
 #define LOADU(p)      (((const tile_u32u*)(p))->v)
 #define STOREU(p, x)  (((tile_u32u*)(p))->v = (x))
 #else
@@ -46,6 +47,7 @@ TILE_INLINE uint32_t LOADU(const void* p)
 }
 #define LOADW(p)      LOADU(p)
 #define STOREU(p, x)  do { uint32_t x_ = (x); memcpy((p), &x_, 4); } while (0)
+#define STOREW(p, x)  STOREU(p, x)
 #endif
 
 /* The colour math of a tile, as in $2131: add or subtract, and halve the
@@ -536,20 +538,107 @@ void DrawMode7Line16(int Math, const Mode7Line* l, uint32_t Line, uint32_t Left,
    }
 }
 
-/* The backdrop: draws the pixels from Left up to Right - 1 that nothing else
- * was drawn on (their depth is 0). What is behind them counts as for tiles:
- * see enum Backdrop in gfx.h. */
+/* The backdrop. What is behind it counts as for tiles: see enum Backdrop in
+ * gfx.h. There are two ways to draw it. */
+
+TILE_INLINE void FillPixels(uint16_t* p, const uint16_t* end, uint32_t c)
+{
+   if (p >= end)
+      return;
+   if ((uintptr_t) p & 2)
+      *p++ = (uint16_t) c;
+   for (; end - p >= 16; p += 16)
+   {
+      STOREW(p, c);
+      STOREW(p + 2, c);
+      STOREW(p + 4, c);
+      STOREW(p + 6, c);
+      STOREW(p + 8, c);
+      STOREW(p + 10, c);
+      STOREW(p + 12, c);
+      STOREW(p + 14, c);
+   }
+   for (; end - p >= 2; p += 2)
+      STOREW(p, c);
+   if (p < end)
+      *p = (uint16_t) c;
+}
+
+/* Before anything else is drawn, and if there is nothing on the sub-screen
+ * either, or for what will be behind it: that leaves one colour, and the fixed
+ * colour's math where the sub-screen's colour window lets it through. */
+void FillBackdrop16(uint8_t* Screen, int Kind, uint32_t StartY, uint32_t EndY, uint32_t Left, uint32_t Right, uint32_t Back)
+{
+   const ClipData* pClip = &IPPU.Clip [1];
+   uint32_t back = (Back & 0xffff) * 0x10001u;
+   uint32_t y, c;
+
+   for (y = StartY; y <= EndY; y++)
+   {
+      uint16_t* p = (uint16_t*) Screen + y * GFX.PPL;
+      uint32_t fixed;
+
+      if (Kind == BACKDROP_FILL || pClip->Count [5])
+         FillPixels(p + Left, p + Right, back);
+      if (Kind == BACKDROP_FILL)
+         continue;
+
+      fixed = GFX.FixedColours [y & GFX.FixedColourMask];
+      if (Kind != BACKDROP_COPY)
+         fixed = MathFixed2(Kind, back, fixed);
+      if (!pClip->Count [5])
+         FillPixels(p + Left, p + Right, fixed);
+      for (c = 0; c < pClip->Count [5]; c++)
+      {
+         uint32_t l = pClip->Left [c][5] > Left ? pClip->Left [c][5] : Left;
+         uint32_t r = pClip->Right [c][5] < Right ? pClip->Right [c][5] : Right;
+         if (l < r)
+            FillPixels(p + l, p + r, fixed);
+      }
+   }
+}
+
+/* The main screen's line is what's on the sub-screen, and nothing else yet */
+void CopySubScreen16(uint32_t Line)
+{
+   const uint8_t* s = GFX.SubScreen + Line * GFX.PPL * 2;
+   const uint8_t* end = s + SNES_WIDTH * 2;
+   uint8_t* p = GFX.Screen + Line * GFX.PPL * 2;
+
+   for (; s < end; s += 32, p += 32)
+   {
+      uint32_t a = LOADW(s);
+      uint32_t b = LOADW(s + 4);
+      uint32_t c = LOADW(s + 8);
+      uint32_t d = LOADW(s + 12);
+      STOREW(p, a);
+      STOREW(p + 4, b);
+      STOREW(p + 8, c);
+      STOREW(p + 12, d);
+      a = LOADW(s + 16);
+      b = LOADW(s + 20);
+      c = LOADW(s + 24);
+      d = LOADW(s + 28);
+      STOREW(p + 16, a);
+      STOREW(p + 20, b);
+      STOREW(p + 24, c);
+      STOREW(p + 28, d);
+   }
+}
+
+/* After everything else: draws the pixels from Left up to Right - 1 that
+ * nothing was drawn on (their depth is 0). */
 TILE_INLINE void BackdropColours(const int kind, uint32_t* c01, uint32_t* c23, uint32_t sd, const uint16_t* sub, uint32_t back, uint32_t fixed)
 {
    *c01 = *c23 = back;
-   if (kind == BACKDROP_FILL || sd == 0)
+   if (sd == 0)
       return;
    if (sd == X4(1))
       *c01 = *c23 = fixed;
    else
    {
-      uint32_t s01 = LOADU(sub);
-      uint32_t s23 = LOADU(sub + 2);
+      uint32_t s01 = LOADW(sub);
+      uint32_t s23 = LOADW(sub + 2);
       uint32_t m = ((sd & 0x7e7e7e7eu) + 0x7f7f7f7fu) & HIGHS;    /* > 1 */
       if (kind != BACKDROP_COPY)
       {
@@ -580,7 +669,7 @@ TILE_INLINE void DrawBackdropLines(const int kind, uint32_t StartY, uint32_t End
 
    for (y = StartY; y <= EndY; y++)
    {
-      uint32_t fixed = kind == BACKDROP_FILL ? 0 : kind == BACKDROP_COPY ? GFX.FixedColours[y & GFX.FixedColourMask] :
+      uint32_t fixed = kind == BACKDROP_COPY ? GFX.FixedColours[y & GFX.FixedColourMask] :
                        MathFixed2(kind, back, GFX.FixedColours[y & GFX.FixedColourMask]);
       uint32_t offset = y * GFX.PPL;
       const uint8_t* dp = GFX.ZBuffer + offset + (Left & ~3u);
@@ -592,18 +681,18 @@ TILE_INLINE void DrawBackdropLines(const int kind, uint32_t StartY, uint32_t End
       for (;;)
       {
          /* bit 7 of each byte: that depth is 0 */
-         uint32_t v = ~OPAQUE4(LOADU(dp)) & mask;
+         uint32_t v = ~OPAQUE4(LOADW(dp)) & mask;
          dp += 4;
          if (dp == end)
             v &= last;
          if (v)
          {
             uint32_t c01, c23;
-            BackdropColours(kind, &c01, &c23, LOADU(sdp), sp + GFX.Delta, back, fixed);
+            BackdropColours(kind, &c01, &c23, LOADW(sdp), sp + GFX.Delta, back, fixed);
             if (v == HIGHS)
             {
-               STOREU(sp, c01);
-               STOREU(sp + 2, c23);
+               STOREW(sp, c01);
+               STOREW(sp + 2, c23);
             }
             else
                StoreSome4(sp, c01, c23, (v << 1) - (v >> 7));
@@ -623,7 +712,6 @@ void DrawBackdrop16(int Kind, uint32_t StartY, uint32_t EndY, uint32_t Left, uin
       return;
    switch (Kind)
    {
-   case BACKDROP_FILL:   DrawBackdropLines(BACKDROP_FILL, StartY, EndY, Left, Right, Back); break;
    case BACKDROP_COPY:   DrawBackdropLines(BACKDROP_COPY, StartY, EndY, Left, Right, Back); break;
    case BACKDROP_ADD:    DrawBackdropLines(BACKDROP_ADD, StartY, EndY, Left, Right, Back); break;
    case BACKDROP_ADD1_2: DrawBackdropLines(BACKDROP_ADD1_2, StartY, EndY, Left, Right, Back); break;

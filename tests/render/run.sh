@@ -34,7 +34,7 @@ if [ -z "$REF_TREE" ]; then
    REF_TREE=$OUT/ref-tree
    if [ ! -d "$REF_TREE" ]; then
       mkdir "$REF_TREE"
-      git -C "$top" archive "$REF_COMMIT" source libretro.c libretro_core_options.h libretro_core_options_intl.h libretro-common copyright |
+      git -C "$top" archive "$REF_COMMIT" source Makefile.common libretro.c libretro_core_options.h libretro_core_options_intl.h libretro-common copyright |
          tar -x -C "$REF_TREE"
    fi
 fi
@@ -46,7 +46,7 @@ build() {
    objects=
    # the core's own files, from the list in Makefile.common
    # shellcheck disable=SC2016
-   for f in $(sed -n 's|.*$(CORE_DIR)/\([a-z0-9_]*\)\.c.*|\1|p' "$top/Makefile.common") libretro access; do
+   for f in $(sed -n 's|.*$(CORE_DIR)/\([a-z0-9_]*\)\.c.*|\1|p' "$1/Makefile.common") libretro access; do
       case $f in
       apu_blargg) continue ;;
       libretro) src=$1/libretro.c ;;

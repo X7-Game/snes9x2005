@@ -3610,41 +3610,84 @@ static void UpdateWholeScreen(void)
 }
 
 #ifdef TILE_ROWS
-static INLINE void FillScreenLine(uint32_t Y, uint32_t Colour)
+/* The backdrop on lines StartY to EndY, which all have the colour Back in it:
+ * on all of a line, or where the colour window lets the main screen through.
+ * "Last" is if it comes after everything else. */
+static void DrawBackdropWindows(bool Last, int Kind, uint32_t StartY, uint32_t EndY, uint32_t Back)
 {
-   uint32_t* p = (uint32_t*) (GFX.Screen + Y * GFX.Pitch2);
-   uint32_t* q = p + SNES_WIDTH / 2;
-   for (; p < q; p += 8)
+   const ClipData* pClip = &IPPU.Clip [0];
+   uint32_t c = 0;
+
+   do
    {
-      p [0] = Colour;
-      p [1] = Colour;
-      p [2] = Colour;
-      p [3] = Colour;
-      p [4] = Colour;
-      p [5] = Colour;
-      p [6] = Colour;
-      p [7] = Colour;
+      uint32_t Left = pClip->Count [5] ? pClip->Left [c][5] : 0;
+      uint32_t Right = pClip->Count [5] ? pClip->Right [c][5] : SNES_WIDTH;
+
+      if (Last)
+         DrawBackdrop16(Kind, StartY, EndY, Left, Right, Back);
+      else
+         FillBackdrop16(GFX.Screen, Kind, StartY, EndY, Left, Right, Back);
+   } while (++c < pClip->Count [5]);
+}
+
+/* One band without colour math */
+static void DrawBand(void)
+{
+   uint32_t y;
+
+   if (IPPU.Clip [0].Count [5])
+      FillBackdrop16(GFX.Screen, BACKDROP_FILL, GFX.StartY, GFX.EndY, 0, SNES_WIDTH, BLACK);
+   for (y = GFX.StartY; y <= GFX.EndY; y++)
+   {
+      DrawBackdropWindows(false, BACKDROP_FILL, y, y, PPU.ForcedBlanking ? BLACK : GFX.LineBackColour [y]);
+      if (!PPU.ForcedBlanking)
+         memset(GFX.ZBuffer + y * GFX.ZPitch, 0, SNES_WIDTH);
+   }
+
+   if (!PPU.ForcedBlanking)
+   {
+      GFX.DB = GFX.ZBuffer;
+      RenderScreen(GFX.Screen, false, true, SUB_SCREEN_DEPTH);
    }
 }
 
-/* The backdrop on lines StartY to EndY, which all have the colour Back in it:
- * on all of a line, or where the colour window lets the main screen through. */
-static void DrawBackdropWindows(int Kind, uint32_t StartY, uint32_t EndY, uint32_t Back)
+/* The kind of the backdrop with this colour, or 0 if it has been drawn before:
+ * see the window below. */
+static int BackdropKind(uint32_t Back)
 {
-   const ClipData* pClip = &IPPU.Clip [0];
-   uint32_t c;
-
-   if (!pClip->Count [5])
-      DrawBackdrop16(Kind, StartY, EndY, 0, SNES_WIDTH, Back);
-   for (c = 0; c < pClip->Count [5]; c++)
-      DrawBackdrop16(Kind, StartY, EndY, pClip->Left [c][5], pClip->Right [c][5], Back);
+   if (!SUB_OR_ADD(5))
+      return BACKDROP_FILL;
+   if (GFX.r2131 & 0x80)
+      return (GFX.r2131 & 0x40) ? BACKDROP_SUB1_2 : BACKDROP_SUB;
+   if (GFX.r2131 & 0x40)
+      return BACKDROP_ADD1_2;
+   if (Back != 0)
+      return BACKDROP_ADD;
+   return IPPU.Clip [0].Count [5] ? 0 : BACKDROP_COPY;
 }
 
-/* One band with colour math */
+/* One band with colour math. The backdrop is the last thing on the main screen
+ * that gets its colour math, but most games have it so that its colours are
+ * known before: then it's drawn first, and doesn't have to look for the pixels
+ * where nothing else was drawn. */
 static void DrawBandWithMath(void)
 {
    const ClipData* pClip = &IPPU.Clip [1];
+   const bool Window = IPPU.Clip [0].Count [5] != 0;
+   const bool Sub = ANYTHING_ON_SUB;
+   /* the main screen's layers with colour math. In mode 7, the second one goes
+    * by the first one's bit. */
+   const bool Layers = (GFX.r2131 & (PPU.BGMode == 7 ? 0x1f : GFX.r212c & 0x1f)) != 0;
+   uint8_t* SubScreen = GFX.SubScreen;
+   bool Copy = false;            /* any lines where the sub-screen is just seen */
+   bool Last = false;            /* any where the backdrop has to wait */
    uint32_t y, c, end;
+
+   if (!Layers && !SUB_OR_ADD(5) && !(Window && Sub))
+   {
+      DrawBand();
+      return;
+   }
 
    /* The depth of the sub-screen is 1 where the fixed colour is behind what
     * will be drawn, and 0 where nothing is. */
@@ -3658,13 +3701,28 @@ static void DrawBandWithMath(void)
             memset(SubDepth + pClip->Left [c][5], 1, pClip->Right [c][5] - pClip->Left [c][5]);
    }
 
-   if (ANYTHING_ON_SUB)
+   if (Sub)
    {
+      bool Only = !Layers;
+
+      for (y = GFX.StartY; y <= GFX.EndY; y++)
+         if (BackdropKind(GFX.LineBackColour [y]) == BACKDROP_COPY)
+            Copy = true;
+         else
+            Only = false;
+      if (Copy)
+      {
+         /* If nothing else needs the sub-screen, it can be drawn right where
+          * it will be seen */
+         if (Only)
+            SubScreen = GFX.Screen;
+         FillBackdrop16(SubScreen, BACKDROP_COPY, GFX.StartY, GFX.EndY, 0, SNES_WIDTH, BLACK);
+      }
       GFX.DB = GFX.SubZBuffer;
-      RenderScreen(GFX.SubScreen, true, true, SUB_SCREEN_DEPTH);
+      RenderScreen(SubScreen, true, true, SUB_SCREEN_DEPTH);
    }
 
-   if (IPPU.Clip [0].Count [5])
+   if (Window)
    {
       /* A window clips the main screen: what is on the sub-screen shows there,
        * or else black. Nothing is drawn on the main screen yet, so all of it
@@ -3674,63 +3732,39 @@ static void DrawBandWithMath(void)
       const uint32_t FixedColourMask = GFX.FixedColourMask;
       GFX.FixedColours = &Black;
       GFX.FixedColourMask = 0;
-      DrawBackdrop16(BACKDROP_COPY, GFX.StartY, GFX.EndY, 0, SNES_WIDTH, BLACK);
+      if (Sub)
+         DrawBackdrop16(BACKDROP_COPY, GFX.StartY, GFX.EndY, 0, SNES_WIDTH, BLACK);
+      else
+         FillBackdrop16(GFX.Screen, BACKDROP_FILL, GFX.StartY, GFX.EndY, 0, SNES_WIDTH, BLACK);
       GFX.FixedColours = FixedColours;
       GFX.FixedColourMask = FixedColourMask;
+   }
+
+   for (y = GFX.StartY; y <= GFX.EndY; y++)
+   {
+      int Kind = BackdropKind(GFX.LineBackColour [y]);
+
+      if (Kind && (!Sub || Kind == BACKDROP_FILL))
+         DrawBackdropWindows(false, Kind, y, y, GFX.LineBackColour [y]);
+      else if (Kind == BACKDROP_COPY && SubScreen != GFX.Screen)
+         CopySubScreen16(y);
+      else if (Kind && Kind != BACKDROP_COPY)
+         Last = true;
    }
 
    GFX.DB = GFX.ZBuffer;
    RenderScreen(GFX.Screen, false, false, MAIN_SCREEN_DEPTH);
 
    /* lines with the same backdrop colour together */
-   for (y = GFX.StartY; y <= GFX.EndY; y = end + 1)
+   for (y = GFX.StartY; Last && y <= GFX.EndY; y = end + 1)
    {
       const uint32_t Back = GFX.LineBackColour [y];
-      int Kind;
+      int Kind = BackdropKind(Back);
 
       for (end = y; end < GFX.EndY && GFX.LineBackColour [end + 1] == Back; end++)
          ;
-      if (!SUB_OR_ADD(5))
-         Kind = BACKDROP_FILL;
-      else if (GFX.r2131 & 0x80)
-         Kind = (GFX.r2131 & 0x40) ? BACKDROP_SUB1_2 : BACKDROP_SUB;
-      else if (GFX.r2131 & 0x40)
-         Kind = BACKDROP_ADD1_2;
-      else if (Back != 0)
-         Kind = BACKDROP_ADD;
-      else if (!IPPU.Clip [0].Count [5])
-         Kind = BACKDROP_COPY;
-      else
-         continue;
-      DrawBackdropWindows(Kind, y, end, Back);
-   }
-}
-
-/* One band without */
-static void DrawBand(void)
-{
-   const ClipData* pClip = &IPPU.Clip [0];
-   uint32_t y, c;
-
-   for (y = GFX.StartY; y <= GFX.EndY; y++)
-   {
-      const uint32_t Back = (PPU.ForcedBlanking ? BLACK : GFX.LineBackColour [y]) * 0x10001u;
-      FillScreenLine(y, pClip->Count [5] ? BLACK : Back);
-      for (c = 0; c < pClip->Count [5]; c++)
-      {
-         uint16_t* p = (uint16_t*) (GFX.Screen + y * GFX.Pitch2) + pClip->Left [c][5];
-         uint16_t* q = (uint16_t*) (GFX.Screen + y * GFX.Pitch2) + pClip->Right [c][5];
-         while (p < q)
-            *p++ = (uint16_t) Back;
-      }
-      if (!PPU.ForcedBlanking)
-         memset(GFX.ZBuffer + y * GFX.ZPitch, 0, SNES_WIDTH);
-   }
-
-   if (!PPU.ForcedBlanking)
-   {
-      GFX.DB = GFX.ZBuffer;
-      RenderScreen(GFX.Screen, false, true, SUB_SCREEN_DEPTH);
+      if (Kind && Kind != BACKDROP_COPY)
+         DrawBackdropWindows(true, Kind, y, end, Back);
    }
 }
 
