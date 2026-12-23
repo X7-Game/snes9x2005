@@ -36,9 +36,16 @@ static int BandCompare(const void* d1, const void* d2)
    return ((Band*) d1)->Left  - ((Band*) d2)->Left;
 }
 
-void ComputeClipWindows()
+/* Works out what the windows leave of every layer: Clip [0] is for the main
+ * screen, Clip [1] for the sub-screen. Window holds the positions of the
+ * windows on a line, as GFX.LineWindow does. */
+void ComputeClipWindows(ClipData* Clip, uint32_t Window)
 {
-   ClipData* pClip = &IPPU.Clip [0];
+   const uint32_t Window1Left = Window & 0xff;
+   const uint32_t Window1Right = (Window >> 8) & 0xff;
+   const uint32_t Window2Left = (Window >> 16) & 0xff;
+   const uint32_t Window2Right = Window >> 24;
+   ClipData* pClip = &Clip [0];
    int32_t c, w, i;
 
    /* Loop around the main screen then the sub-screen. */
@@ -59,9 +66,9 @@ void ComputeClipWindows()
                   /* The whole of the main screen is switched off, completely clip everything. */
                   for (i = 0; i < 6; i++)
                   {
-                     IPPU.Clip [c].Count [i] = 1;
-                     IPPU.Clip [c].Left [0][i] = 1;
-                     IPPU.Clip [c].Right [0][i] = 0;
+                     Clip [c].Count [i] = 1;
+                     Clip [c].Left [0][i] = 1;
+                     Clip [c].Right [0][i] = 0;
                   }
                   continue;
                }
@@ -74,9 +81,9 @@ void ComputeClipWindows()
                int32_t i;
                for (i = 0; i < 6; i++)
                {
-                  IPPU.Clip [1].Count [i] = 1;
-                  IPPU.Clip [1].Left [0][i] = 1;
-                  IPPU.Clip [1].Right [0][i] = 0;
+                  Clip [1].Count [i] = 1;
+                  Clip [1].Left [0][i] = 1;
+                  Clip [1].Right [0][i] = 0;
                }
                return;
             }
@@ -98,19 +105,19 @@ void ComputeClipWindows()
                {
                   if (!PPU.ClipWindow1Inside [w])
                   {
-                     Win1[Window1Enabled].Left = PPU.Window1Left;
-                     Win1[Window1Enabled++].Right = PPU.Window1Right + 1;
+                     Win1[Window1Enabled].Left = Window1Left;
+                     Win1[Window1Enabled++].Right = Window1Right + 1;
                   }
-                  else if (PPU.Window1Left <= PPU.Window1Right)
+                  else if (Window1Left <= Window1Right)
                   {
-                     if (PPU.Window1Left > 0)
+                     if (Window1Left > 0)
                      {
                         Win1[Window1Enabled].Left = 0;
-                        Win1[Window1Enabled++].Right = PPU.Window1Left;
+                        Win1[Window1Enabled++].Right = Window1Left;
                      }
-                     if (PPU.Window1Right < 255)
+                     if (Window1Right < 255)
                      {
-                        Win1[Window1Enabled].Left = PPU.Window1Right + 1;
+                        Win1[Window1Enabled].Left = Window1Right + 1;
                         Win1[Window1Enabled++].Right = 256;
                      }
                      if (Window1Enabled == 0)
@@ -131,21 +138,21 @@ void ComputeClipWindows()
                {
                   if (!PPU.ClipWindow2Inside [w])
                   {
-                     Win2[Window2Enabled].Left = PPU.Window2Left;
-                     Win2[Window2Enabled++].Right = PPU.Window2Right + 1;
+                     Win2[Window2Enabled].Left = Window2Left;
+                     Win2[Window2Enabled++].Right = Window2Right + 1;
                   }
                   else
                   {
-                     if (PPU.Window2Left <= PPU.Window2Right)
+                     if (Window2Left <= Window2Right)
                      {
-                        if (PPU.Window2Left > 0)
+                        if (Window2Left > 0)
                         {
                            Win2[Window2Enabled].Left = 0;
-                           Win2[Window2Enabled++].Right = PPU.Window2Left;
+                           Win2[Window2Enabled++].Right = Window2Left;
                         }
-                        if (PPU.Window2Right < 255)
+                        if (Window2Right < 255)
                         {
-                           Win2[Window2Enabled].Left = PPU.Window2Right + 1;
+                           Win2[Window2Enabled].Left = Window2Right + 1;
                            Win2[Window2Enabled++].Right = 256;
                         }
                         if (Window2Enabled == 0)

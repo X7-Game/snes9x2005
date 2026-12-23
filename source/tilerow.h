@@ -631,12 +631,12 @@ TILE_INLINE void FillPixels(uint16_t* p, const uint16_t* end, uint32_t c)
  * colour's math where the sub-screen's colour window lets it through. */
 void FillBackdrop16(uint8_t* Screen, int Kind, uint32_t StartY, uint32_t EndY, uint32_t Left, uint32_t Right, uint32_t Back)
 {
-   const ClipData* pClip = &IPPU.Clip [1];
    uint32_t back = (Back & 0xffff) * 0x10001u;
    uint32_t y, c;
 
    for (y = StartY; y <= EndY; y++)
    {
+      const ClipData* pClip = GFX.RowClips [y % UPDATE_SCREEN_BAND] + 1;
       uint16_t* p = (uint16_t*) Screen + y * GFX.PPL;
       uint32_t fixed;
 

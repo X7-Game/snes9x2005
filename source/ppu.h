@@ -254,13 +254,14 @@ static INLINE void FLUSH_REDRAW(void)
       S9xUpdateScreen();
 }
 
-/* The fixed colour and colour 0 change without FLUSH_REDRAW(), as the lines
- * before the change have their own in GFX.LineFixedColour and LineBackColour.
- * But some other things also change without it, and then the lines since the
- * last FLUSH_REDRAW() are drawn with the new value. So that these stay the
- * same lines, KEEP_LINES() is there instead of the FLUSH_REDRAW() for the
- * colours: the lines so far are not to see such a change. FLUSH_KEPT_LINES()
- * comes before the change and draws them. */
+/* The fixed colour, colour 0 and the windows' positions change without
+ * FLUSH_REDRAW(), as the lines before the change have their own in
+ * GFX.LineFixedColour, LineBackColour and LineWindow. But some other things
+ * also change without it, and then the lines since the last FLUSH_REDRAW() are
+ * drawn with the new value. So that these stay the same lines, KEEP_LINES() is
+ * there instead of the FLUSH_REDRAW() for the first ones: the lines so far are
+ * not to see such a change. FLUSH_KEPT_LINES() comes before the change and
+ * draws them. */
 static INLINE void KEEP_LINES(void)
 {
    IPPU.KeptLine = IPPU.CurrentLine;

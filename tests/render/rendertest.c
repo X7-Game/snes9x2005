@@ -223,9 +223,17 @@ static void set_map(uint32_t bg)
    w((uint16_t) (0x2107 + bg), byte());
 }
 
+static uint8_t window[4];      /* the last values for $2126 to $2129 */
+
+static void set_window_end(uint32_t which, uint32_t v)
+{
+   window[which] = (uint8_t) v;
+   w((uint16_t) (0x2126 + which), window[which]);
+}
+
 static void set_window(void)
 {
-   uint32_t a = byte(), b = byte();
+   uint32_t a = byte(), b = byte(), i;
    if (chance(70) && a > b)
    {
       uint32_t t = a;
@@ -236,16 +244,19 @@ static void set_window(void)
       a = 0;
    if (chance(10))
       b = 255;
-   if (chance(50))
-   {
-      w(0x2126, (uint8_t) a);
-      w(0x2127, (uint8_t) b);
-   }
-   else
-   {
-      w(0x2128, (uint8_t) a);
-      w(0x2129, (uint8_t) b);
-   }
+   i = chance(50) ? 2 : 0;
+   set_window_end(i, a);
+   set_window_end(i + 1, b);
+}
+
+/* one or both ends of a window a little further on, as for a circle */
+static void move_window(void)
+{
+   uint32_t i = chance(50) ? 2 : 0;
+   if (chance(80))
+      set_window_end(i, window[i] + below(7) - 3u);
+   if (chance(80))
+      set_window_end(i + 1, window[i + 1] + below(7) - 3u);
 }
 
 static void set_math(void)
@@ -308,8 +319,9 @@ enum { EV_SCROLL, EV_SCROLL_ALL, EV_WINDOW, EV_MATH, EV_LAYERS, EV_MODE7, EV_MOD
 static void make_frame(uint32_t number, int only_mode)
 {
    uint8_t each[EVENTS];
-   uint32_t i, y, small = below(3);
+   uint32_t i, y, small;
    uint8_t m, setini;
+   bool move;
 
    rng_state = number * 0x2545f491u + 0x1234567u;
    if (!rng_state)
@@ -317,6 +329,9 @@ static void make_frame(uint32_t number, int only_mode)
    for (i = 0; i < 8; i++)
       rnd();
    op_count = 0;
+   memset(window, 0, sizeof(window));
+   small = below(3);
+   move = chance(50);
 
    make_vram();
    m = make_mode(only_mode);
@@ -368,6 +383,8 @@ static void make_frame(uint32_t number, int only_mode)
          each[below(EVENTS)] = (uint8_t) (chance(30) ? 100 : below(20));
       if (chance(25))
          each[EV_SKY] = (uint8_t) (chance(50) ? 100 : below(50));
+      if (chance(25))
+         each[EV_WINDOW] = (uint8_t) (chance(50) ? 100 : below(50));
    }
    if (chance(30))
       for (i = 0; i < EVENTS; i++)
@@ -383,7 +400,12 @@ static void make_frame(uint32_t number, int only_mode)
             if (chance(70))
                set_scroll(i, small ? below(1 << (small * 4)) : rnd() >> 8);
       if (chance(each[EV_WINDOW]))
-         set_window();
+      {
+         if (move && chance(98))
+            move_window();
+         else
+            set_window();
+      }
       if (chance(each[EV_MATH]))
          set_math();
       if (chance(each[EV_LAYERS]))

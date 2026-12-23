@@ -20,6 +20,12 @@ void S9xBuildDirectColourMaps(void);
 bool S9xInitGFX(void);
 void S9xDeinitGFX(void);
 
+/* The rows of the picture that S9xUpdateScreen draws in one go (a power of 2),
+ * see UpdateInBands in gfx.c */
+#ifndef UPDATE_SCREEN_BAND
+#define UPDATE_SCREEN_BAND 8
+#endif
+
 typedef struct
 {
    uint8_t*    Screen_buffer;
@@ -49,6 +55,12 @@ typedef struct
     * RenderLine takes them down as it does the scroll registers. */
    uint32_t    LineFixedColour [SNES_HEIGHT_EXTENDED + 1];
    uint16_t    LineBackColour [SNES_HEIGHT_EXTENDED + 1];
+   /* And where the windows are on every line: from the lowest byte on, window
+    * 1's left and right end, and window 2's */
+   uint32_t    LineWindow [SNES_HEIGHT_EXTENDED + 1];
+   /* What the windows leave of each row of a band, on the main screen and on
+    * the sub-screen: row y's are RowClips [y % UPDATE_SCREEN_BAND] */
+   const ClipData* RowClips [UPDATE_SCREEN_BAND];
    uint32_t    Pitch;
 
    int32_t     Delta;
@@ -289,11 +301,6 @@ typedef struct
 /* Math is one of BACKDROP_ADD to BACKDROP_SUB1_2, or 0 for none. */
 void DrawMode7Line16(int Math, const Mode7Line* l, uint32_t Line, uint32_t Left, uint32_t Right);
 
-/* The rows of the picture that S9xUpdateScreen draws in one go (a power of 2),
- * see UpdateInBands */
-#ifndef UPDATE_SCREEN_BAND
-#define UPDATE_SCREEN_BAND 8
-#endif
 /* The memory for a band in GFX.BandBuffer: the sub-screen, the depths of the
  * main screen, and those of the sub-screen. There is a gap in front of the
  * depths, and one after them, which stay 0. */

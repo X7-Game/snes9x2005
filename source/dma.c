@@ -603,6 +603,7 @@ enum
    CHANGE,  /* nothing if it's the value that is there already */
    SCROLL,  /* it takes two bytes, and all of these share the first one */
    MATRIX,  /* it takes two bytes */
+   WINDOW,  /* one end of a window */
    COLOUR   /* the fixed colour */
 };
 
@@ -612,8 +613,8 @@ static const uint8_t register_kinds[0x34] =
    CHANGE, CHANGE, CHANGE, CHANGE, CHANGE, SCROLL, SCROLL, SCROLL,
    SCROLL, SCROLL, SCROLL, SCROLL, SCROLL, OTHER,  OTHER,  OTHER,  /* $2110 */
    OTHER,  OTHER,  CHANGE, MATRIX, MATRIX, MATRIX, MATRIX, MATRIX,
-   MATRIX, OTHER,  OTHER,  CHANGE, CHANGE, CHANGE, CHANGE, CHANGE, /* $2120 */
-   CHANGE, CHANGE, CHANGE, CHANGE, CHANGE, CHANGE, CHANGE, CHANGE,
+   MATRIX, OTHER,  OTHER,  CHANGE, CHANGE, CHANGE, WINDOW, WINDOW, /* $2120 */
+   WINDOW, WINDOW, CHANGE, CHANGE, CHANGE, CHANGE, CHANGE, CHANGE,
    CHANGE, CHANGE, COLOUR, CHANGE                                  /* $2130 */
 };
 
@@ -650,6 +651,14 @@ static INLINE void write_register(uint32_t reg, uint8_t byte)
       *value = ((*value >> 8) & 0xff) | byte << 8;
       if (reg <= 0x1c)
          PPU.Need16x8Multiply = true;
+   }
+   else if (kind == WINDOW)
+   {
+      if (*now == byte)
+         return;
+      KEEP_LINES();
+      /* These four are next to each other, too */
+      (&PPU.Window1Left)[reg - 0x26] = byte;
    }
    else if (*now != byte)
    {

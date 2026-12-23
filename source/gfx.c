@@ -14,7 +14,7 @@
 
 #define M7 19
 
-void ComputeClipWindows(void);
+void ComputeClipWindows(ClipData* Clip, uint32_t Window);
 
 extern uint8_t BitShifts    [8][4];
 extern uint8_t TileShifts   [8][4];
@@ -446,6 +446,7 @@ void RenderLine(uint8_t C)
    {
       GFX.LineFixedColour[C] = BUILD_PIXEL(IPPU.XB [PPU.FixedColourRed], IPPU.XB [PPU.FixedColourGreen], IPPU.XB [PPU.FixedColourBlue]) * 0x10001u;
       GFX.LineBackColour[C] = IPPU.ScreenColors [0];
+      GFX.LineWindow[C] = PPU.Window1Left | PPU.Window1Right << 8 | PPU.Window2Left << 16 | (uint32_t) PPU.Window2Right << 24;
 
       LineData[C].BG[0].VOffset = PPU.BG[0].VOffset + 1;
       LineData[C].BG[0].HOffset = PPU.BG[0].HOffset;
@@ -800,28 +801,16 @@ void S9xSetupOBJ(void)
    IPPU.OBJChanged = false;
 }
 
-static void DrawOBJS(bool OnMain, uint8_t D)
+/* Where sprites are drawn or not, from Pos up to the next one's Pos */
+typedef struct
 {
-   struct
-   {
-      uint16_t Pos;
-      bool     Value;
-   } Windows[7];
+   uint16_t Pos;
+   bool     Value;
+} OBJWindow;
 
-   int32_t clipcount;
-   uint32_t Y, Offset;
-   BG.BitShift = 4;
-   BG.TileShift = 5;
-   BG.TileAddress = PPU.OBJNameBase;
-   BG.StartPalette = 128;
-   BG.PaletteShift = 4;
-   BG.PaletteMask = 7;
-   BG.Buffer = IPPU.TileCache [TILE_4BIT];
-   BG.Buffered = IPPU.TileCached [TILE_4BIT];
-   BG.NameSelect = PPU.OBJNameSelect;
-   BG.DirectColourMode = false;
-   GFX.PixSize = 1;
-   clipcount = GFX.pCurrentClip->Count [4];
+static void GetOBJWindows(const ClipData* Clip, OBJWindow Windows [7])
+{
+   int32_t clipcount = Clip->Count [4];
 
    if (!clipcount)
    {
@@ -840,32 +829,50 @@ static void DrawOBJS(bool OnMain, uint8_t D)
       for (clip = 0, i = 1; clip < clipcount; clip++)
       {
          int32_t j;
-         if (GFX.pCurrentClip->Right[clip][4] <= GFX.pCurrentClip->Left[clip][4])
+         if (Clip->Right[clip][4] <= Clip->Left[clip][4])
             continue;
-         for (j = 0; j < i && Windows[j].Pos < GFX.pCurrentClip->Left[clip][4]; j++);
-         if (j < i && Windows[j].Pos == GFX.pCurrentClip->Left[clip][4])
+         for (j = 0; j < i && Windows[j].Pos < Clip->Left[clip][4]; j++);
+         if (j < i && Windows[j].Pos == Clip->Left[clip][4])
             Windows[j].Value = true;
          else
          {
             /* memmove required: Overlapping addresses [Neb] */
             if (j < i)
                memmove(&Windows[j + 1], &Windows[j], sizeof(Windows[0]) * (i - j));
-            Windows[j].Pos = GFX.pCurrentClip->Left[clip][4];
+            Windows[j].Pos = Clip->Left[clip][4];
             Windows[j].Value = true;
             i++;
          }
-         for (j = 0; j < i && Windows[j].Pos < GFX.pCurrentClip->Right[clip][4]; j++);
-         if (j >= i || Windows[j].Pos != GFX.pCurrentClip->Right[clip][4])
+         for (j = 0; j < i && Windows[j].Pos < Clip->Right[clip][4]; j++);
+         if (j >= i || Windows[j].Pos != Clip->Right[clip][4])
          {
             /* memmove required: Overlapping addresses [Neb] */
             if (j < i)
                memmove(&Windows[j + 1], &Windows[j], sizeof(Windows[0]) * (i - j));
-            Windows[j].Pos = GFX.pCurrentClip->Right[clip][4];
+            Windows[j].Pos = Clip->Right[clip][4];
             Windows[j].Value = false;
             i++;
          }
       }
    }
+}
+
+static void DrawOBJS(bool OnMain, uint8_t D)
+{
+   OBJWindow Windows [7];
+   uint32_t Y, Offset;
+   BG.BitShift = 4;
+   BG.TileShift = 5;
+   BG.TileAddress = PPU.OBJNameBase;
+   BG.StartPalette = 128;
+   BG.PaletteShift = 4;
+   BG.PaletteMask = 7;
+   BG.Buffer = IPPU.TileCache [TILE_4BIT];
+   BG.Buffered = IPPU.TileCached [TILE_4BIT];
+   BG.NameSelect = PPU.OBJNameSelect;
+   BG.DirectColourMode = false;
+   GFX.PixSize = 1;
+   GetOBJWindows(GFX.pCurrentClip, Windows);
 
    if (PPU.BGMode == 5 || PPU.BGMode == 6)
    {
@@ -1303,16 +1310,22 @@ static INLINE uint32_t LinesWithSameOffsets(uint32_t bg, uint32_t Y)
    return End - Y;
 }
 
+/* The windows of a row of the band, and the layers (a bit for each, on the main
+ * screen and on the sub-screen) that these are not the same for on all of its
+ * rows: see SetBandWindows. */
+#define ROW_CLIP(y) (GFX.RowClips [(y) % UPDATE_SCREEN_BAND])
+static uint32_t HiddenLayers [2];
+
 /* The parts of a row that a background is drawn on: Left and Right of
  * window number Clip. False if there is nothing to draw in it. */
-static INLINE bool GetTileWindow(uint32_t bg, uint32_t Clip, uint32_t* Left, uint32_t* Right)
+static INLINE bool GetTileWindow(const ClipData* pClip, uint32_t bg, uint32_t Clip, uint32_t* Left, uint32_t* Right)
 {
    *Left = 0;
    *Right = 256 << GFX.HiRes;
-   if (GFX.pCurrentClip->Count [bg])
+   if (pClip->Count [bg])
    {
-      *Left = GFX.pCurrentClip->Left [Clip][bg] << GFX.HiRes;
-      *Right = GFX.pCurrentClip->Right [Clip][bg] << GFX.HiRes;
+      *Left = pClip->Left [Clip][bg] << GFX.HiRes;
+      *Right = pClip->Right [Clip][bg] << GFX.HiRes;
    }
    return *Left < *Right;
 }
@@ -1327,17 +1340,21 @@ static void DrawBackgroundRows(TileMap* Map, uint32_t bg)
       const uint32_t Line = Y >> GFX.TwoRows;
       Lines = LinesWithSameOffsets(bg, Line) << GFX.TwoRows;
       for (Clip = 0; Clip < ClipCount; Clip++)
-         if (GetTileWindow(bg, Clip, &Left, &Right))
+         if (GetTileWindow(GFX.pCurrentClip, bg, Clip, &Left, &Right))
             DrawTileMap(Map, LineData [Line].BG[bg].VOffset, LineData [Line].BG[bg].HOffset << GFX.HiRes, Left, Right, Y, Lines);
    }
 }
 
 /* The same with offsets for each tile, which background 3's tile map
  * (OffsetMap) holds instead of tiles. Neighbouring tiles that have the same
- * offsets are drawn together. */
+ * offsets are drawn together. Where the tiles begin depends on the left edge
+ * of a window, so each row needs its own one here. */
 static void DrawBackgroundOffsetRows(TileMap* Map, uint16_t* const* OffsetMap, uint32_t BGMode, uint32_t bg)
 {
-   uint32_t ClipCount = GFX.pCurrentClip->Count [bg] ? GFX.pCurrentClip->Count [bg] : 1;
+   const uint32_t Screen = GFX.pCurrentClip - IPPU.Clip;
+   const bool RowWindows = HiddenLayers [Screen] >> bg & 1;
+   const ClipData* pClip = GFX.pCurrentClip;
+   uint32_t ClipCount;
    uint32_t OffsetMask = BG.TileSize == 16 ? 0x3ff : 0x1ff;
    uint32_t OffsetEnableMask = 1 << (bg + 13);
    uint32_t Y, Lines, Clip, Left, Right;
@@ -1358,6 +1375,14 @@ static void DrawBackgroundOffsetRows(TileMap* Map, uint16_t* const* OffsetMap, u
       Lines = LinesWithSameOffsets(bg, Y);
       if (Lines > OtherLines)
          Lines = OtherLines;
+      if (RowWindows)
+      {
+         for (OtherLines = 1; OtherLines < Lines && ROW_CLIP(Y + OtherLines) == ROW_CLIP(Y); OtherLines++)
+            ;
+         Lines = OtherLines;
+         pClip = ROW_CLIP(Y) + Screen;
+      }
+      ClipCount = pClip->Count [bg] ? pClip->Count [bg] : 1;
       if ((OffsetLine & 0x1f) == 0x1f)
       {
          v1 = OffsetMap [(OffsetLine & 0x20) ? 0 : 2];
@@ -1369,7 +1394,7 @@ static void DrawBackgroundOffsetRows(TileMap* Map, uint16_t* const* OffsetMap, u
          uint32_t VOffset = 0, HOffset = 0;        /* of the tiles from Left to X */
          uint32_t X;
 
-         if (!GetTileWindow(bg, Clip, &Left, &Right))
+         if (!GetTileWindow(pClip, bg, Clip, &Left, &Right))
             continue;
 
          for (X = Left; X < Right;)
@@ -2374,6 +2399,8 @@ static void DrawBGMode7Background(uint8_t* Screen, int32_t bg)
 
 static void DrawMode7Background(int32_t bg, int Math)
 {
+   const uint32_t Screen = GFX.pCurrentClip - IPPU.Clip;
+   const bool RowWindows = HiddenLayers [Screen] >> bg & 1;
    const ClipData* pClip = GFX.pCurrentClip;
    const SLineMatrixData* l = &LineMatrixData [GFX.StartY];
    Mode7Line m;
@@ -2404,6 +2431,8 @@ static void DrawMode7Background(int32_t bg, int Math)
       m.DX = (uint32_t) (l->MatrixA * m.OutsideStep);
       m.DY = (uint32_t) (l->MatrixC * m.OutsideStep);
       m.OutsideLine = (yy + CentreY) & 7;
+      if (RowWindows)
+         pClip = ROW_CLIP(Line) + Screen;
       do
       {
          int32_t Left = 0;
@@ -2878,6 +2907,218 @@ static void DrawBGMode7Background16Sub1_2_i(uint8_t* Screen, int32_t bg)
    RENDER_BACKGROUND_MODE7_i(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_SUB1_2(theColor, p[GFX.Delta]) : COLOR_SUB(theColor, GFX.FixedColour)) : theColor, (ScreenColors[b & GFX.Mode7Mask]));
 }
 
+/* IPPU.Clip is right for lines whose windows are at ClipWindow, or for all
+ * lines if nothing that is drawn depends on it. */
+static bool     ClipValid;
+static bool     ClipDepends;
+static uint32_t ClipWindow;
+
+/* Whether the windows' positions make a difference to anything */
+static bool WindowsInUse(void)
+{
+   const uint32_t MainMode = Memory.FillRAM [0x2130] & 0xc0;
+   const uint32_t SubMode = Memory.FillRAM [0x2130] & 0x30;
+   uint32_t Layers = ((Memory.FillRAM [0x212c] & Memory.FillRAM [0x212e]) | (Memory.FillRAM [0x212d] & Memory.FillRAM [0x212f])) & 0x1f;
+   uint32_t w;
+
+   if ((MainMode && MainMode != 0xc0) || (SubMode && SubMode != 0x30))
+      Layers |= 1 << 5;
+   for (w = 0; w < 6; w++)
+      if ((Layers >> w & 1) && (PPU.ClipWindow1Enable [w] || PPU.ClipWindow2Enable [w]))
+         return true;
+   return false;
+}
+
+/* Makes IPPU.Clip right for a line */
+static void SetClipWindows(uint32_t Line)
+{
+   if (ClipValid && (!ClipDepends || ClipWindow == GFX.LineWindow [Line]))
+      return;
+   ClipWindow = GFX.LineWindow [Line];
+   ClipValid = true;
+   ComputeClipWindows(IPPU.Clip, ClipWindow);
+}
+
+#ifdef TILE_ROWS
+/* What the windows leave of a band's rows, where they are not at the same
+ * place on all of its lines. ROW_CLIP(y) is what IPPU.Clip would be for a row.
+ * Of IPPU.Clip itself, the parts for the colour windows then only tell whether
+ * there are any, and a layer that has the same parts on all lines has them
+ * there as well. HiddenLayers has a bit for each of the others, which are drawn
+ * from the leftmost to the rightmost pixel seen on any line, with HideLayer
+ * around that. */
+static ClipData BandClips [UPDATE_SCREEN_BAND] [2];
+
+static bool SameClip(const ClipData* a, const ClipData* b, uint32_t Layer)
+{
+   uint32_t i;
+
+   if (a->Count [Layer] != b->Count [Layer])
+      return false;
+   for (i = 0; i < a->Count [Layer]; i++)
+      if (a->Left [i][Layer] != b->Left [i][Layer] || a->Right [i][Layer] != b->Right [i][Layer])
+         return false;
+   return true;
+}
+
+/* Finds out about the windows of rows GFX.StartY to GFX.EndY. May make the band
+ * smaller: whether there is a colour window is the same on all of it. */
+static void SetBandWindows(void)
+{
+   const uint32_t First = GFX.StartY >> GFX.TwoRows;
+   uint32_t Last = GFX.EndY >> GFX.TwoRows;
+   uint32_t Line = First;
+   uint32_t c, w, y, i;
+
+   HiddenLayers [0] = HiddenLayers [1] = 0;
+   if (ClipDepends)
+      while (Line < Last && GFX.LineWindow [Line + 1] == GFX.LineWindow [First])
+         Line++;
+   if (!ClipDepends || Line == Last)
+   {
+      SetClipWindows(First);
+      for (i = 0; i < UPDATE_SCREEN_BAND; i++)
+         GFX.RowClips [i] = IPPU.Clip;
+      return;
+   }
+
+   ClipValid = false;
+   for (Line = First; Line <= Last; Line++)
+   {
+      const ClipData* Clip = BandClips [Line - First];
+
+      if (Line > First && GFX.LineWindow [Line] == GFX.LineWindow [Line - 1])
+         Clip = ROW_CLIP((Line - 1) << GFX.TwoRows);
+      else
+         ComputeClipWindows(BandClips [Line - First], GFX.LineWindow [Line]);
+      if (!Clip [0].Count [5] != !BandClips [0][0].Count [5] || !Clip [1].Count [5] != !BandClips [0][1].Count [5])
+      {
+         Last = Line - 1;
+         GFX.EndY = (Line << GFX.TwoRows) - 1;
+         break;
+      }
+      ROW_CLIP(Line << GFX.TwoRows) = Clip;
+      ROW_CLIP((Line << GFX.TwoRows) | GFX.TwoRows) = Clip;
+   }
+
+   for (c = 0; c < 2; c++)
+   {
+      const ClipData* All = &BandClips [0][c];
+      ClipData* Clip = &IPPU.Clip [c];
+
+      Clip->Count [5] = All->Count [5];
+      for (w = 0; w < 5; w++)
+      {
+         uint32_t Left = SNES_WIDTH;
+         uint32_t Right = 0;
+
+         if (!((c ? GFX.r212d : GFX.r212c) >> w & 1))
+            continue;
+         for (y = GFX.StartY; y <= GFX.EndY && SameClip(ROW_CLIP(y) + c, All, w); y++)
+            ;
+         if (y > GFX.EndY)
+         {
+            Clip->Count [w] = All->Count [w];
+            for (i = 0; i < All->Count [w]; i++)
+            {
+               Clip->Left [i][w] = All->Left [i][w];
+               Clip->Right [i][w] = All->Right [i][w];
+            }
+            continue;
+         }
+
+         for (y = GFX.StartY; y <= GFX.EndY; y++)
+         {
+            const ClipData* p = ROW_CLIP(y) + c;
+            for (i = 0; i < p->Count [w]; i++)
+               if (p->Left [i][w] < p->Right [i][w])
+               {
+                  Left = MIN(Left, p->Left [i][w]);
+                  Right = MAX(Right, p->Right [i][w]);
+               }
+            if (!p->Count [w])
+            {
+               Left = 0;
+               Right = SNES_WIDTH;
+            }
+         }
+         Clip->Count [w] = 1;
+         Clip->Left [0][w] = Left;
+         Clip->Right [0][w] = Right;
+         if (Left < Right)
+            HiddenLayers [c] |= 1 << w;
+      }
+   }
+}
+
+/* All depths are below this. A pixel with this bit in its depth looks as if
+ * something was drawn there that is in front of everything. */
+#define HIDDEN 0x40404040
+
+/* Hides the pixels of a row from Left up to Right - 1, or shows them again */
+static void HidePixels(uint8_t* Depths, uint32_t Left, uint32_t Right, bool Hide)
+{
+   uint32_t* d = (uint32_t*) (Depths + (Left & ~3));
+   uint32_t* End = (uint32_t*) (Depths + (Right & ~3));
+
+   if (Left >= Right)
+      return;
+   if (Left & 3)
+   {
+      uint32_t Mask = HIDDEN & HeadMask [Left & 3];
+      if (d == End)
+         Mask &= TailMask [Right & 3];
+      *d = Hide ? *d | Mask : *d & ~Mask;
+      if (d++ == End)
+         return;
+   }
+   if (Hide)
+      for (; d < End; d++)
+         *d |= HIDDEN;
+   else
+      for (; d < End; d++)
+         *d &= ~HIDDEN;
+   if (Right & 3)
+   {
+      uint32_t Mask = HIDDEN & TailMask [Right & 3];
+      *d = Hide ? *d | Mask : *d & ~Mask;
+   }
+}
+
+/* Before a layer is drawn: hides the pixels that it is not to be drawn on, if
+ * they are not the same on every row of the band. After it: shows them again. */
+static void HideLayer(uint32_t Layer, bool Hide)
+{
+   const uint32_t c = GFX.pCurrentClip - IPPU.Clip;
+   uint32_t y, i;
+
+   if (!(HiddenLayers [c] >> Layer & 1))
+      return;
+   for (y = GFX.StartY; y <= GFX.EndY; y++)
+   {
+      const ClipData* p = ROW_CLIP(y) + c;
+      uint8_t* Depths = GFX.DB + y * GFX.ZPitch;
+
+      if (!p->Count [Layer])
+         continue;
+      HidePixels(Depths, GFX.pCurrentClip->Left [0][Layer] << GFX.HiRes, GFX.pCurrentClip->Right [0][Layer] << GFX.HiRes, Hide);
+      if (Hide && Layer == 4)
+      {
+         OBJWindow Windows [7];
+         GetOBJWindows(p, Windows);
+         for (i = 0; Windows [i].Pos < SNES_WIDTH; i++)
+            if (Windows [i].Value)
+               HidePixels(Depths, Windows [i].Pos << GFX.HiRes, MIN(Windows [i + 1].Pos, SNES_WIDTH) << GFX.HiRes, false);
+      }
+      else if (Hide)
+         for (i = 0; i < p->Count [Layer]; i++)
+            HidePixels(Depths, p->Left [i][Layer] << GFX.HiRes, p->Right [i][Layer] << GFX.HiRes, false);
+   }
+}
+#else
+#define HideLayer(Layer, Hide) ((void) 0)
+#endif
+
 static void RenderScreen(uint8_t* Screen, bool sub, bool force_no_add, uint8_t D)
 {
    bool BG0;
@@ -2916,27 +3157,37 @@ static void RenderScreen(uint8_t* Screen, bool sub, bool force_no_add, uint8_t D
          if (OB)
          {
             SelectTileRenderer(sub || !SUB_OR_ADD(4));
+            HideLayer(4, true);
             DrawOBJS(!sub, D);
+            HideLayer(4, false);
          }
          if (BG0)
          {
             SelectTileRenderer(sub || !SUB_OR_ADD(0));
+            HideLayer(0, true);
             DrawBackground(PPU.BGMode, 0, D + 10, D + 14);
+            HideLayer(0, false);
          }
          if (BG1)
          {
             SelectTileRenderer(sub || !SUB_OR_ADD(1));
+            HideLayer(1, true);
             DrawBackground(PPU.BGMode, 1, D + 9, D + 13);
+            HideLayer(1, false);
          }
          if (BG2)
          {
             SelectTileRenderer(sub || !SUB_OR_ADD(2));
+            HideLayer(2, true);
             DrawBackground(PPU.BGMode, 2, D + 3, PPU.BG3Priority ? D + 17 : D + 6);
+            HideLayer(2, false);
          }
          if (BG3 && PPU.BGMode == 0)
          {
             SelectTileRenderer(sub || !SUB_OR_ADD(3));
+            HideLayer(3, true);
             DrawBackground(PPU.BGMode, 3, D + 2, D + 5);
+            HideLayer(3, false);
          }
          break;
       case 2:
@@ -2947,24 +3198,32 @@ static void RenderScreen(uint8_t* Screen, bool sub, bool force_no_add, uint8_t D
          if (OB)
          {
             SelectTileRenderer(sub || !SUB_OR_ADD(4));
+            HideLayer(4, true);
             DrawOBJS(!sub, D);
+            HideLayer(4, false);
          }
          if (BG0)
          {
             SelectTileRenderer(sub || !SUB_OR_ADD(0));
+            HideLayer(0, true);
             DrawBackground(PPU.BGMode, 0, D + 5, D + 13);
+            HideLayer(0, false);
          }
          if (BG1 && PPU.BGMode != 6)
          {
             SelectTileRenderer(sub || !SUB_OR_ADD(1));
+            HideLayer(1, true);
             DrawBackground(PPU.BGMode, 1, D + 2, D + 9);
+            HideLayer(1, false);
          }
          break;
       case 7:
          if (OB)
          {
             SelectTileRenderer(sub || !SUB_OR_ADD(4));
+            HideLayer(4, true);
             DrawOBJS(!sub, D);
+            HideLayer(4, false);
          }
          if (BG0 || ((Memory.FillRAM [0x2133] & 0x40) && BG1))
          {
@@ -3501,12 +3760,13 @@ static void UpdateWholeScreen(void)
 }
 
 #ifdef TILE_ROWS
-/* The backdrop on rows StartY to EndY, which all have the colour Back in it:
- * on all of a row, or where the colour window lets the main screen through.
- * "Last" is if it comes after everything else. */
+/* The backdrop on rows StartY to EndY, which all have the colour Back in it,
+ * and their windows at the same place: on all of a row, or where the colour
+ * window lets the main screen through. "Last" is if it comes after everything
+ * else. */
 static void DrawBackdropWindows(bool Last, int Kind, uint32_t StartY, uint32_t EndY, uint32_t Back)
 {
-   const ClipData* pClip = &IPPU.Clip [0];
+   const ClipData* pClip = ROW_CLIP(StartY);
    uint32_t c = 0;
 
    do
@@ -3567,7 +3827,6 @@ static int BackdropKind(uint32_t Back)
  * where nothing else was drawn. */
 static void DrawBandWithMath(void)
 {
-   const ClipData* pClip = &IPPU.Clip [1];
    const bool Window = IPPU.Clip [0].Count [5] != 0;
    const bool Sub = ANYTHING_ON_SUB;
    /* the main screen's layers with colour math. In mode 7, the second one goes
@@ -3589,6 +3848,7 @@ static void DrawBandWithMath(void)
     * will be drawn, and 0 where nothing is. */
    for (y = GFX.StartY; y <= GFX.EndY; y++)
    {
+      const ClipData* pClip = ROW_CLIP(y) + 1;
       uint8_t* SubDepth = GFX.SubZBuffer + y * GFX.ZPitch;
       memset(GFX.ZBuffer + y * GFX.ZPitch, 0, Width);
       memset(SubDepth, pClip->Count [5] ? 0 : 1, Width);
@@ -3651,13 +3911,13 @@ static void DrawBandWithMath(void)
    GFX.DB = GFX.ZBuffer;
    RenderScreen(GFX.Screen, false, false, MAIN_SCREEN_DEPTH);
 
-   /* rows with the same backdrop colour together */
+   /* rows with the same backdrop colour and windows together */
    for (y = GFX.StartY; Last && y <= GFX.EndY; y = end + 1)
    {
       const uint32_t Back = BACK_COLOUR(y);
       int Kind = BackdropKind(Back);
 
-      for (end = y; end < GFX.EndY && BACK_COLOUR(end + 1) == Back; end++)
+      for (end = y; end < GFX.EndY && BACK_COLOUR(end + 1) == Back && ROW_CLIP(end + 1) == ROW_CLIP(y); end++)
          ;
       if (Kind && Kind != BACKDROP_COPY)
          DrawBackdropWindows(true, Kind, y, end, Back);
@@ -3681,7 +3941,9 @@ static void DrawBandWithMath(void)
  *
  * The picture is the same: lines are drawn from the state as it is now,
  * however many there are at a time, which is what a game that writes to PPU
- * registers in the middle of a frame relies on. */
+ * registers in the middle of a frame relies on. What changes on many lines in
+ * many games, RenderLine takes down for each line: scrolling, mode 7's matrix,
+ * two colours and the windows. */
 static void UpdateInBands(void)
 {
    const uint32_t StartY = GFX.StartY;
@@ -3690,8 +3952,7 @@ static void UpdateInBands(void)
    uint8_t* const SubScreen = GFX.SubScreen;
    uint8_t* const ZBuffer = GFX.ZBuffer;
    uint8_t* const SubZBuffer = GFX.SubZBuffer;
-   const bool Math = !PPU.ForcedBlanking && ADD_OR_SUB_ON_ANYTHING && (GFX.r2130 & 0x30) != 0x30
-                     && !((GFX.r2130 & 0x30) == 0x10 && IPPU.Clip [1].Count [5] == 0);
+   const bool Math = !PPU.ForcedBlanking && ADD_OR_SUB_ON_ANYTHING && (GFX.r2130 & 0x30) != 0x30;
    uint32_t RowColours [UPDATE_SCREEN_BAND];
    uint32_t y, i, LastRow;
 
@@ -3702,11 +3963,12 @@ static void UpdateInBands(void)
    GFX.FixedColourMask = ~0u;
    LastRow = (EndY << GFX.TwoRows) | GFX.TwoRows;
 
-   for (y = StartY << GFX.TwoRows; y <= LastRow; y += UPDATE_SCREEN_BAND)
+   for (y = StartY << GFX.TwoRows; y <= LastRow; y = GFX.EndY + 1)
    {
       /* from here on, these are rows */
       GFX.StartY = y;
       GFX.EndY = LastRow - y < UPDATE_SCREEN_BAND ? LastRow : y + UPDATE_SCREEN_BAND - 1;
+      SetBandWindows();
 
       if (GFX.TwoRows)
       {
@@ -3725,12 +3987,13 @@ static void UpdateInBands(void)
       GFX.Delta = (GFX.SubScreen - GFX.Screen) >> 1;
       GFX.DepthDelta = GFX.SubZBuffer - GFX.ZBuffer;
 
-      if (Math)
+      if (Math && !((GFX.r2130 & 0x30) == 0x10 && IPPU.Clip [1].Count [5] == 0))
          DrawBandWithMath();
       else
          DrawBand();
    }
 
+   HiddenLayers [0] = HiddenLayers [1] = 0;
    GFX.HiRes = 0;
    GFX.TwoRows = 0;
    GFX.PPL = PPL;
@@ -3783,7 +4046,8 @@ void S9xUpdateScreen(void)
 
    if (PPU.RecomputeClipWindows)
    {
-      ComputeClipWindows();
+      ClipValid = false;
+      ClipDepends = WindowsInUse();
       PPU.RecomputeClipWindows = false;
    }
 
@@ -3811,7 +4075,7 @@ void S9xUpdateScreen(void)
    else
 #endif
    {
-      /* lines with the same colours together */
+      /* lines with the same colours and windows together */
       const uint32_t EndY = GFX.EndY;
       const uint16_t Colour0 = IPPU.ScreenColors [0];
       uint32_t y, end;
@@ -3820,10 +4084,12 @@ void S9xUpdateScreen(void)
       for (y = GFX.StartY; y <= EndY; y = end + 1)
       {
          for (end = y; end < EndY && GFX.LineFixedColour [end + 1] == GFX.LineFixedColour [y]
-              && GFX.LineBackColour [end + 1] == GFX.LineBackColour [y]; end++)
+              && GFX.LineBackColour [end + 1] == GFX.LineBackColour [y]
+              && (!ClipDepends || GFX.LineWindow [end + 1] == GFX.LineWindow [y]); end++)
             ;
          GFX.StartY = y;
          GFX.EndY = end;
+         SetClipWindows(y);
          GFX.FixedColours = &GFX.LineFixedColour [y];
          GFX.FixedColour = GFX.LineFixedColour [y] & 0xffff;
          IPPU.ScreenColors [0] = GFX.LineBackColour [y];

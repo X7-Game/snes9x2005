@@ -435,33 +435,29 @@ void S9xSetPPU(uint8_t Byte, uint16_t Address)
       case 0x2126: /* Window 1 left position */
          if (Byte != Memory.FillRAM [0x2126])
          {
-            FLUSH_REDRAW();
+            KEEP_LINES();
             PPU.Window1Left = Byte;
-            PPU.RecomputeClipWindows = true;
          }
          break;
       case 0x2127: /* Window 1 right position */
          if (Byte != Memory.FillRAM [0x2127])
          {
-            FLUSH_REDRAW();
+            KEEP_LINES();
             PPU.Window1Right = Byte;
-            PPU.RecomputeClipWindows = true;
          }
          break;
       case 0x2128: /* Window 2 left position */
          if (Byte != Memory.FillRAM [0x2128])
          {
-            FLUSH_REDRAW();
+            KEEP_LINES();
             PPU.Window2Left = Byte;
-            PPU.RecomputeClipWindows = true;
          }
          break;
       case 0x2129: /* Window 2 right position */
          if (Byte != Memory.FillRAM [0x2129])
          {
-            FLUSH_REDRAW();
+            KEEP_LINES();
             PPU.Window2Right = Byte;
-            PPU.RecomputeClipWindows = true;
          }
          break;
       case 0x212a: /* Windows 1 & 2 overlap logic for backgrounds 1 - 4 */
