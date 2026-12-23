@@ -20,9 +20,9 @@
  *    Both only meet in the I-RAM, the BW-RAM, the SA-1's registers and
  *    through interrupts. It catches up before the main CPU uses one of those.
  *  - Plain memory is accessed through a table with a pointer, a speed and a
- *    "is RAM" flag for each block of 4 KB. For all else, and for the few
- *    instructions that aren't written here, the old function does the whole
- *    instruction.
+ *    "is RAM" flag for each block of 4 KB. For all else load() and store()
+ *    call the old memory functions. For the few instructions that aren't
+ *    written here, the old function does the whole instruction.
  *  - A loop that only waits for something is not run at all: see cpuidle.h.
  *
  * There's one exception to "the same". Where nothing is mapped, the last byte
@@ -53,7 +53,8 @@ typedef struct
 {
    const uint8_t* read;  /* + address = the byte. NULL: not plain memory */
    uint8_t*       write;
-   int32_t        speed; /* clocks for a byte */
+   int16_t        speed; /* clocks for a byte */
+   bool           ppu;   /* the PPU's registers, and those from $2200 on */
    int32_t        ram;   /* -1 if reading it sets CPU.WaitAddress, or 0 */
 } SBlock;
 
@@ -105,6 +106,7 @@ void S9xCPUMapChanged(uint32_t first, uint32_t count)
       block->read = is_plain(Memory.Map[i]) ? (const uint8_t*) ((uintptr_t) Memory.Map[i] - bank) : NULL;
       block->write = is_plain(Memory.WriteMap[i]) ? (uint8_t*) ((uintptr_t) Memory.WriteMap[i] - bank) : NULL;
       block->speed = Memory.MemorySpeed[i];
+      block->ppu = Memory.Map[i] == (uint8_t*) MAP_PPU && Memory.WriteMap[i] == (uint8_t*) MAP_PPU;
       block->ram = Memory.BlockIsRAM[i] ? -1 : 0;
    }
 
@@ -301,11 +303,9 @@ static void after_instruction(SLoop* F)
    }
 }
 
-/* "address" for run_old() if the instruction may access anything */
-#define ANYWHERE 0x420b
-
-/* Let the old function do an instruction. "address" is what it accesses. */
-static void run_old(SLoop* F, uint32_t address)
+/* The others catch up before an instruction accesses "address", if they could
+ * see it or change what is there */
+static void catch_up(SLoop* F, uint32_t address)
 {
    uint32_t offset = address & 0xffff;
    bool     everything = offset - 0x4209 < 3; /* $420b: DMA */
@@ -319,7 +319,86 @@ static void run_old(SLoop* F, uint32_t address)
       run_sa1(F, F->log_end - 1);
       S9xSA1Wake();
    }
+}
 
+/*
+ * What an instruction reads or writes if it isn't plain memory, for run_cpu(),
+ * which does the rest of the instruction. As far as these know, the access is
+ * all that happens after the clocks before it, and CPU.PC is at the next
+ * instruction already.
+ */
+static uint32_t __attribute__((noinline)) load(SLoop* F, uint32_t address, bool wide)
+{
+   const SBlock* block = &F->map[address >> 12];
+   uint32_t      offset = address & 0xffff;
+   uint32_t      value;
+
+   if (block->ppu && offset < 0x21ff)
+   {
+      /* None of these change when the loop has to stop */
+      if (offset - 0x213f < 0x41)
+         run_apu(F);
+      CPU.Cycles += block->speed << wide;
+      if (offset - 0x2140 < 0x3f && Settings.APUEnabled)
+      {
+         /* The APU's ports: a game may read them thousands of times a frame
+          * while it sends the APU a program or sounds */
+         IAPU.APUExecuting = true;
+         IAPU.WaitCounter += 1 + wide;
+         value = APU.OutPorts[offset & 3];
+         if (wide)
+            value |= APU.OutPorts[(offset + 1) & 3] << 8;
+         return value;
+      }
+      OpenBus = F->bus;
+      value = S9xGetPPU(offset);
+      if (wide)
+         value |= S9xGetPPU(offset + 1) << 8;
+      return value;
+   }
+
+   catch_up(F, address);
+   OpenBus = F->bus;
+   value = wide ? S9xGetWord(address) : S9xGetByte(address);
+   F->bus = OpenBus;
+   set_limit(F);
+   return value;
+}
+
+static void __attribute__((noinline)) store(SLoop* F, uint32_t address, uint32_t value, bool wide)
+{
+   const SBlock* block = &F->map[address >> 12];
+   uint32_t      offset = address & 0xffff;
+
+   if (block->ppu && offset < 0x21ff)
+   {
+      if (offset - 0x213f < 0x41)
+         run_apu(F);
+      CPU.WaitAddress = NULL;
+      CPU.Cycles += block->speed << wide;
+      S9xSetPPU(value, offset);
+      if (wide)
+         S9xSetPPU(value >> 8, offset + 1);
+      return;
+   }
+
+   catch_up(F, address);
+   OpenBus = F->bus;
+   if (wide)
+      S9xSetWord(value, address);
+   else
+      S9xSetByte(value, address);
+   F->bus = OpenBus;
+   set_limit(F);
+}
+
+/* "address" for run_old() if the instruction may access anything */
+#define ANYWHERE 0x420b
+
+/* Let the old function do an instruction. "address" is what it accesses. */
+static void run_old(SLoop* F, uint32_t address)
+{
+   catch_up(F, address);
    S9xFixCycles();
    CPU.PCAtOpcodeStart = CPU.PC;
    CPU.Cycles += CPU.MemSpeed;
@@ -1097,10 +1176,11 @@ static bool quiet(SLoop* F, const uint8_t* pc)
       goto irq_flag; \
    }
 
-/* Have the old function do this instruction, of which "len" bytes are behind
- * pc. It accesses ea, or anything */
+/* An access to ea can't be done here: go back to the start of the instruction,
+ * of which "len" bytes are behind pc. The second one is for instructions that
+ * may access something else too, or whose ea is not yet known. */
 #define LEAVE(len)    { pc -= (len); goto slow; }
-#define LEAVEA(len)   { ea = ANYWHERE; pc -= (len); goto slow; }
+#define LEAVEA(len)   { pc -= (len); goto slow_anywhere; }
 
 #define BLOCK(address)  const SBlock* b_ = &F->map[(address) >> 12];
 /* The second byte of a word may be in another block, and OpenBus gets the
@@ -1322,6 +1402,37 @@ static bool quiet(SLoop* F, const uint8_t* pc)
       } \
    }
 
+/* What the instructions do that access memory once: those with a WAY_STORE
+ * write, and from WAY_LDX on it depends on the X flag how much */
+enum
+{
+   WAY_ORA = 1, WAY_AND, WAY_EOR, WAY_ADC, WAY_LDA, WAY_CMP, WAY_SBC, WAY_BIT,
+   WAY_STORE = 16, WAY_STA = WAY_STORE, WAY_STZ,
+   WAY_LDX = 32 + 9, WAY_LDY, WAY_CPX, WAY_CPY,
+   WAY_STX = 32 + WAY_STORE, WAY_STY
+};
+/* The modes 01, 03, 05, 07, 0D, 0F, 11, 12, 13, 15, 17, 19, 1D and 1F */
+#define WAYS(op, way) \
+   [op + 0x01] = way, [op + 0x03] = way, [op + 0x05] = way, [op + 0x07] = way, [op + 0x0d] = way, \
+   [op + 0x0f] = way, [op + 0x11] = way, [op + 0x12] = way, [op + 0x13] = way, [op + 0x15] = way, \
+   [op + 0x17] = way, [op + 0x19] = way, [op + 0x1d] = way, [op + 0x1f] = way
+static const uint8_t ways[256] =
+{
+   WAYS(0x00, WAY_ORA), WAYS(0x20, WAY_AND), WAYS(0x40, WAY_EOR), WAYS(0x60, WAY_ADC),
+   WAYS(0xa0, WAY_LDA), WAYS(0xc0, WAY_CMP), WAYS(0xe0, WAY_SBC),
+   /* STA: but $81 takes a clock or more after the access */
+   [0x83] = WAY_STA, [0x85] = WAY_STA, [0x87] = WAY_STA, [0x8d] = WAY_STA, [0x8f] = WAY_STA,
+   [0x91] = WAY_STA, [0x92] = WAY_STA, [0x93] = WAY_STA, [0x95] = WAY_STA, [0x97] = WAY_STA,
+   [0x99] = WAY_STA, [0x9d] = WAY_STA, [0x9f] = WAY_STA,
+   [0x64] = WAY_STZ, [0x74] = WAY_STZ, [0x9c] = WAY_STZ, [0x9e] = WAY_STZ,
+   [0x24] = WAY_BIT, [0x2c] = WAY_BIT, [0x34] = WAY_BIT, [0x3c] = WAY_BIT,
+   [0xa6] = WAY_LDX, [0xb6] = WAY_LDX, [0xae] = WAY_LDX, [0xbe] = WAY_LDX,
+   [0xa4] = WAY_LDY, [0xb4] = WAY_LDY, [0xac] = WAY_LDY, [0xbc] = WAY_LDY,
+   [0xe4] = WAY_CPX, [0xec] = WAY_CPX, [0xc4] = WAY_CPY, [0xcc] = WAY_CPY,
+   [0x86] = WAY_STX, [0x96] = WAY_STX, [0x8e] = WAY_STX,
+   [0x84] = WAY_STY, [0x94] = WAY_STY, [0x8c] = WAY_STY
+};
+
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wpedantic"
 
@@ -1330,6 +1441,11 @@ static bool quiet(SLoop* F, const uint8_t* pc)
 static void __attribute__((noinline, noclone)) run_cpu(SLoop* const F, uint8_t* const ram)
 {
    static void* const tabs[5][256] = TABLES;
+#define F8(name)   [WAY_##name & 15] = &&f8_##name,
+#define F16(name)  [WAY_##name & 15] = &&f16_##name,
+#define LOADS(X)   X(ORA) X(AND) X(EOR) X(ADC) X(LDA) X(CMP) X(SBC) X(BIT) X(LDX) X(LDY) X(CPX) X(CPY)
+   static void* const finish8[16] = { LOADS(F8) };
+   static void* const finish16[16] = { LOADS(F16) };
    const uint8_t* pc;
    const uint8_t* start;
    void* const*   tab;
@@ -1345,11 +1461,56 @@ static void __attribute__((noinline, noclone)) run_cpu(SLoop* const F, uint8_t* 
 
 #include "cpuloop_ops.h"
 
+slow: /* load() or store() does the access, if that's all there is left to do */
+   {
+      uint32_t way = ways[*pc];
+      uint32_t v;
+      bool     wide;
+
+      if (way)
+      {
+         wide = !(F->pl & (way >= WAY_LDX ? IndexFlag : MemoryFlag));
+         start = pc;
+         pc += length[*pc];
+         SAVE_CLOCK
+         CPU.PCAtOpcodeStart = (uint8_t*) start;
+         ICPU.Registers.PL = F->pl; /* for set_limit() */
+         if (way & WAY_STORE)
+         {
+            v = way == WAY_STA ? a : way == WAY_STX ? x : way == WAY_STY ? y : 0;
+            store(F, ea, v, wide);
+            LOAD_CLOCK
+            NEXT(start)
+         }
+         v = load(F, ea, wide);
+         LOAD_CLOCK
+         goto *(wide ? finish16 : finish8)[way & 15];
+      }
+      goto old;
+
+#define FINISH(name, body8, body16) \
+      f8_##name: { body8 } NEXT(start) \
+      f16_##name: { body16 } NEXT(start)
+      FINISH(ORA, ORA8, ORA16)
+      FINISH(AND, AND8, AND16)
+      FINISH(EOR, EOR8, EOR16)
+      FINISH(ADC, ADC8, ADC16)
+      FINISH(LDA, LDA8, LDA16)
+      FINISH(CMP, CMP8, CMP16)
+      FINISH(SBC, SBC8, SBC16)
+      FINISH(BIT, BIT8, BIT16)
+      FINISH(LDX, x = v; NZ8(v), x = v; NZ16(v))
+      FINISH(LDY, y = v; NZ8(v), y = v; NZ16(v))
+      FINISH(CPX, COMPARE8(x), COMPARE16(x))
+      FINISH(CPY, COMPARE8(y), COMPARE16(y))
+   }
+
 slow_op:
    pc--;
+slow_anywhere:
    ea = ANYWHERE;
 
-slow: /* the old function does the instruction from its start */
+old: /* the old function does the instruction from its start */
    rem = lg[-1];
    SAVE_CPU
    SAVE_CLOCK
