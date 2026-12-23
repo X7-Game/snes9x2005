@@ -592,146 +592,194 @@ void S9xStartHDMA(void)
    }
 }
 
+/* What S9xSetPPU() does with the registers from $2100 on that H-DMA mostly
+ * writes to */
+enum
+{
+   OTHER,   /* something else */
+   CHANGE,  /* nothing if it's the value that is there already */
+   SCROLL,  /* it takes two bytes, and all of these share the first one */
+   MATRIX,  /* it takes two bytes */
+   COLOUR   /* the fixed colour */
+};
+
+static const uint8_t register_kinds[0x34] =
+{
+   CHANGE, CHANGE, OTHER,  OTHER,  OTHER,  CHANGE, CHANGE, CHANGE, /* $2100 */
+   CHANGE, CHANGE, CHANGE, CHANGE, CHANGE, SCROLL, SCROLL, SCROLL,
+   SCROLL, SCROLL, SCROLL, SCROLL, SCROLL, OTHER,  OTHER,  OTHER,  /* $2110 */
+   OTHER,  OTHER,  CHANGE, MATRIX, MATRIX, MATRIX, MATRIX, MATRIX,
+   MATRIX, OTHER,  OTHER,  CHANGE, CHANGE, CHANGE, CHANGE, CHANGE, /* $2120 */
+   CHANGE, CHANGE, CHANGE, CHANGE, CHANGE, CHANGE, CHANGE, CHANGE,
+   CHANGE, CHANGE, COLOUR, CHANGE                                  /* $2130 */
+};
+
+static INLINE void write_register(uint32_t reg, uint8_t byte)
+{
+   uint8_t* now = &Memory.FillRAM[0x2100 + reg];
+   uint32_t kind = reg < sizeof(register_kinds) ? register_kinds[reg] : OTHER;
+
+   if (kind == CHANGE && *now == byte)
+      return;
+
+   if (kind < SCROLL)
+   {
+      S9xSetPPU(byte, 0x2100 + reg);
+      return;
+   }
+
+   if (kind == SCROLL)
+   {
+      uint16_t offset = byte << 8 | PPU.BGnxOFSbyte;
+
+      PPU.BGnxOFSbyte = byte;
+      reg -= 0x0d;
+      if (reg & 1)
+         PPU.BG[reg >> 1].VOffset = offset;
+      else
+         PPU.BG[reg >> 1].HOffset = offset;
+   }
+   else if (kind == MATRIX)
+   {
+      /* These six are next to each other */
+      int16_t* value = &PPU.MatrixA + (reg - 0x1b);
+
+      *value = ((*value >> 8) & 0xff) | byte << 8;
+      if (reg <= 0x1c)
+         PPU.Need16x8Multiply = true;
+   }
+   else if (*now != byte)
+   {
+      if (byte & 0x80)
+         PPU.FixedColourBlue = byte & 0x1f;
+      if (byte & 0x40)
+         PPU.FixedColourGreen = byte & 0x1f;
+      if (byte & 0x20)
+         PPU.FixedColourRed = byte & 0x1f;
+   }
+   *now = byte;
+}
+
 uint8_t S9xDoHDMA(uint8_t byte)
 {
-   uint8_t mask;
-   SDMA* p = &DMA [0];
-   int32_t d = 0;
+   /* How many registers in a row each mode writes to, and which. Mode 5 does
+    * what mode 1 does, twice. */
+   static const uint8_t counts[8] = {1, 2, 2, 4, 4, 2, 2, 4};
+   static const uint8_t offsets[8][4] =
+   {
+      {0}, {0, 1}, {0, 0}, {0, 0, 1, 1}, {0, 1, 2, 3}, {0, 1}, {0, 0}, {0, 0, 1, 1}
+   };
+
+   SDMA*    p = &DMA [0];
+   int32_t  d = 0;
+   uint32_t left;
+
    CPU.InDMA = true;
    CPU.Cycles += ONE_CYCLE * 3;
 
-   for (mask = 1; mask; mask <<= 1, p++, d++)
+   for (left = byte; left; left >>= 1, p++, d++)
    {
-      if (byte & mask)
+      uint32_t mode;
+      uint32_t count;
+
+      if (!(left & 1))
+         continue;
+
+      CPU.Cycles += SLOW_ONE_CYCLE;
+      if (!p->LineCount)
       {
-         if (!p->LineCount)
+         /* remember, InDMA is set.
+          * Get/Set incur no charges! */
+         uint8_t line = S9xGetByte((p->ABank << 16) + p->Address);
+
+         if (line == 0x80)
          {
-            uint8_t line;
-            /* remember, InDMA is set.
-             * Get/Set incur no charges! */
-            CPU.Cycles += SLOW_ONE_CYCLE;
-            line        = S9xGetByte((p->ABank << 16) + p->Address);
-
-            if (line == 0x80)
-            {
-               p->Repeat = true;
-               p->LineCount = 128;
-            }
-            else
-            {
-               p->Repeat = !(line & 0x80);
-               p->LineCount = line & 0x7f;
-            }
-
-            /* Disable H-DMA'ing into V-RAM (register 2118) for Hook
-             * XXX: instead of p->BAddress == 0x18, make S9xSetPPU fail
-             * XXX: writes to $2118/9 when appropriate
-             */
-            if (!p->LineCount || p->BAddress == 0x18)
-            {
-               byte &= ~mask;
-               p->IndirectAddress += HDMAMemPointers [d] - HDMABasePointers [d];
-               Memory.FillRAM [0x4305 + (d << 4)] = (uint8_t) p->IndirectAddress;
-               Memory.FillRAM [0x4306 + (d << 4)] = p->IndirectAddress >> 8;
-               continue;
-            }
-
-            p->Address++;
-            p->FirstLine = true;
-            if (p->HDMAIndirectAddressing)
-            {
-               p->IndirectBank = Memory.FillRAM [0x4307 + (d << 4)];
-               /* again, no cycle charges while InDMA is set! */
-               CPU.Cycles += SLOW_ONE_CYCLE << 2;
-               p->IndirectAddress = S9xGetWord((p->ABank << 16) + p->Address);
-               p->Address += 2;
-            }
-            else
-            {
-               p->IndirectBank = p->ABank;
-               p->IndirectAddress = p->Address;
-            }
-            HDMABasePointers [d] = HDMAMemPointers [d] = S9xGetMemPointer((p->IndirectBank << 16) + p->IndirectAddress);
+            p->Repeat = true;
+            p->LineCount = 128;
          }
          else
-            CPU.Cycles += SLOW_ONE_CYCLE;
-
-         if (!HDMAMemPointers [d])
          {
-            if (!p->HDMAIndirectAddressing)
-            {
-               p->IndirectBank = p->ABank;
-               p->IndirectAddress = p->Address;
-            }
-
-            if (!(HDMABasePointers [d] = HDMAMemPointers [d] = S9xGetMemPointer((p->IndirectBank << 16) + p->IndirectAddress)))
-            {
-               /* XXX: Instead of this, goto a slow path that first
-                * XXX: verifies src!=Address Bus B, then uses
-                * XXX: S9xGetByte(). Or make S9xGetByte return OpenBus
-                * XXX: (probably?) for Address Bus B while inDMA.
-                */
-               byte &= ~mask;
-               continue;
-            }
+            p->Repeat = !(line & 0x80);
+            p->LineCount = line & 0x7f;
          }
-         if (p->Repeat && !p->FirstLine)
+
+         /* Disable H-DMA'ing into V-RAM (register 2118) for Hook
+          * XXX: instead of p->BAddress == 0x18, make S9xSetPPU fail
+          * XXX: writes to $2118/9 when appropriate
+          */
+         if (!p->LineCount || p->BAddress == 0x18)
          {
-            p->LineCount--;
+            byte &= ~(1 << d);
+            p->IndirectAddress += HDMAMemPointers [d] - HDMABasePointers [d];
+            Memory.FillRAM [0x4305 + (d << 4)] = (uint8_t) p->IndirectAddress;
+            Memory.FillRAM [0x4306 + (d << 4)] = p->IndirectAddress >> 8;
             continue;
          }
 
-         switch (p->TransferMode)
+         p->Address++;
+         p->FirstLine = true;
+         if (p->HDMAIndirectAddressing)
          {
-            case 0:
-               CPU.Cycles += SLOW_ONE_CYCLE;
-               S9xSetPPU(*HDMAMemPointers [d]++, 0x2100 + p->BAddress);
-               break;
-            case 5:
-               CPU.Cycles += 2 * SLOW_ONE_CYCLE;
-               S9xSetPPU(*(HDMAMemPointers [d] + 0), 0x2100 + p->BAddress);
-               S9xSetPPU(*(HDMAMemPointers [d] + 1), 0x2101 + p->BAddress);
-               HDMAMemPointers [d] += 2;
-               /* fall through */
-            case 1:
-               CPU.Cycles += 2 * SLOW_ONE_CYCLE;
-               S9xSetPPU(*(HDMAMemPointers [d] + 0), 0x2100 + p->BAddress);
-               S9xSetPPU(*(HDMAMemPointers [d] + 1), 0x2101 + p->BAddress);
-               HDMAMemPointers [d] += 2;
-               break;
-            case 2:
-            case 6:
-               CPU.Cycles += 2 * SLOW_ONE_CYCLE;
-               S9xSetPPU(*(HDMAMemPointers [d] + 0), 0x2100 + p->BAddress);
-               S9xSetPPU(*(HDMAMemPointers [d] + 1), 0x2100 + p->BAddress);
-               HDMAMemPointers [d] += 2;
-               break;
-            case 3:
-            case 7:
-               CPU.Cycles += 4 * SLOW_ONE_CYCLE;
-               S9xSetPPU(*(HDMAMemPointers [d] + 0), 0x2100 + p->BAddress);
-               S9xSetPPU(*(HDMAMemPointers [d] + 1), 0x2100 + p->BAddress);
-               S9xSetPPU(*(HDMAMemPointers [d] + 2), 0x2101 + p->BAddress);
-               S9xSetPPU(*(HDMAMemPointers [d] + 3), 0x2101 + p->BAddress);
-               HDMAMemPointers [d] += 4;
-               break;
-            case 4:
-               CPU.Cycles += 4 * SLOW_ONE_CYCLE;
-               S9xSetPPU(*(HDMAMemPointers [d] + 0), 0x2100 + p->BAddress);
-               S9xSetPPU(*(HDMAMemPointers [d] + 1), 0x2101 + p->BAddress);
-               S9xSetPPU(*(HDMAMemPointers [d] + 2), 0x2102 + p->BAddress);
-               S9xSetPPU(*(HDMAMemPointers [d] + 3), 0x2103 + p->BAddress);
-               HDMAMemPointers [d] += 4;
-               break;
+            p->IndirectBank = Memory.FillRAM [0x4307 + (d << 4)];
+            /* again, no cycle charges while InDMA is set! */
+            CPU.Cycles += SLOW_ONE_CYCLE << 2;
+            p->IndirectAddress = S9xGetWord((p->ABank << 16) + p->Address);
+            p->Address += 2;
          }
+         else
+         {
+            p->IndirectBank = p->ABank;
+            p->IndirectAddress = p->Address;
+         }
+         HDMABasePointers [d] = HDMAMemPointers [d] = S9xGetMemPointer((p->IndirectBank << 16) + p->IndirectAddress);
+      }
+
+      if (!HDMAMemPointers [d])
+      {
          if (!p->HDMAIndirectAddressing)
-            p->Address += HDMA_ModeByteCounts [p->TransferMode];
-         p->IndirectAddress += HDMA_ModeByteCounts [p->TransferMode];
-         /* XXX: Check for p->IndirectAddress crossing a mapping boundary,
-          * XXX: and invalidate HDMAMemPointers[d]
-          */
-         p->FirstLine = false;
-         p->LineCount--;
+         {
+            p->IndirectBank = p->ABank;
+            p->IndirectAddress = p->Address;
+         }
+
+         if (!(HDMABasePointers [d] = HDMAMemPointers [d] = S9xGetMemPointer((p->IndirectBank << 16) + p->IndirectAddress)))
+         {
+            /* XXX: Instead of this, goto a slow path that first
+             * XXX: verifies src!=Address Bus B, then uses
+             * XXX: S9xGetByte(). Or make S9xGetByte return OpenBus
+             * XXX: (probably?) for Address Bus B while inDMA.
+             */
+            byte &= ~(1 << d);
+            continue;
+         }
+      }
+
+      p->LineCount--;
+      if (p->Repeat && !p->FirstLine)
+         continue;
+      p->FirstLine = false;
+
+      mode = p->TransferMode;
+      count = counts[mode];
+      if (!p->HDMAIndirectAddressing)
+         p->Address += HDMA_ModeByteCounts [mode];
+      /* XXX: Check for p->IndirectAddress crossing a mapping boundary,
+       * XXX: and invalidate HDMAMemPointers[d]
+       */
+      p->IndirectAddress += HDMA_ModeByteCounts [mode];
+
+      for (;;)
+      {
+         const uint8_t* from = HDMAMemPointers [d];
+         uint32_t       i;
+
+         HDMAMemPointers [d] += count;
+         CPU.Cycles += count * SLOW_ONE_CYCLE;
+         for (i = 0; i < count; i++)
+            write_register(p->BAddress + offsets[mode][i], from[i]);
+         if (mode != 5)
+            break;
+         mode = 1;
       }
    }
    CPU.InDMA = false;

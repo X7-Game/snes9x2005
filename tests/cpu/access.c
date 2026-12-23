@@ -131,12 +131,26 @@ static void event(void)
    }
 }
 
+/* What H-DMA has made of the picture's registers by the end of a line */
+static void picture(void)
+{
+   const uint8_t* const starts[] = {(const uint8_t*) &PPU, (const uint8_t*) &PPU.MatrixA, (const uint8_t*) &PPU.OAMWriteRegister};
+   const uint8_t* const ends[] = {(const uint8_t*) PPU.CGDATA, (const uint8_t*) PPU.OAMData, (const uint8_t*) (&PPU + 1)};
+   const uint8_t*       p;
+   int                  i;
+
+   for (i = 0; i < 3; i++)
+      for (p = starts[i]; p < ends[i]; p++)
+         events = (events ^ *p) * 16777619u;
+}
+
 void __real_RenderLine(uint8_t line);
 uint8_t __real_S9xDoHDMA(uint8_t channels);
 
 void __wrap_RenderLine(uint8_t line)
 {
    event();
+   picture();
    __real_RenderLine(line);
 }
 
@@ -310,6 +324,10 @@ const uint8_t* ct_memory(int which, const char** name, uint32_t* size)
       *name = "DMA";
       *size = sizeof(DMA);
       return (const uint8_t*) DMA;
+   case 8:
+      *name = "the picture's registers";
+      *size = sizeof(PPU);
+      return (const uint8_t*) &PPU;
    }
    return NULL;
 }

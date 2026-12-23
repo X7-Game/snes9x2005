@@ -856,6 +856,23 @@ static void step(int32_t* index, int32_t by)
       *index = (*index + by) & (c.x8 ? 0xff : 0xffff);
 }
 
+/* CLI and SEI, or what else does that */
+static void allow_irq(void)
+{
+   if (chance(60))
+      op0(0x58);
+   else
+      op1(0xc2, 0x04);
+}
+
+static void forbid_irq(void)
+{
+   if (chance(60))
+      op0(0x78);
+   else
+      op1(0xe2, 0x04);
+}
+
 static void one_byte(void)
 {
    static const uint8_t ops[] =
@@ -868,6 +885,11 @@ static void one_byte(void)
    do
       op = ops[below(sizeof(ops))];
    while (c.quiet && (op == 0x58 || op == 0x78));
+   if (op == 0x58 || op == 0x78)
+   {
+      op == 0x58 ? allow_irq() : forbid_irq();
+      return;
+   }
    op0(op);
    switch (op)
    {
@@ -1119,7 +1141,13 @@ static void back(uint8_t op, uint32_t to)
 {
    int32_t offset = (int32_t) ((to & 0xffff) - ((as.at + 2) & 0xffff));
 
-   if (offset >= -128)
+   /* Some cartridges have had their wait loops patched with these: they wait for
+    * the next event, and then they branch */
+   if (!c.sa1 && offset >= -64 && (op == 0xd0 || op == 0xf0) && chance(5))
+      op1(0xdb, (op == 0xf0 ? 0x80 : 0) | (offset & 0x7f));
+   else if (!c.sa1 && offset >= -16 && chance(8))
+      op1(0x42, (op & 0xf0) | (offset & 0x0f));
+   else if (offset >= -128)
       op1(op, (uint32_t) offset);
    else
    {
@@ -1578,7 +1606,7 @@ static uint32_t hdma_table(void)
    int i;
 
    for (i = 0; i < 196; i++)
-      table.p[i] = chance(30) ? byte() : (uint8_t) below(32);
+      table.p[i] = i > 1 && chance(25) ? table.p[i - 1 - below(2)] : chance(30) ? byte() : (uint8_t) below(32);
    return chunk_address(table.chunk) + (uint32_t) (table.p - rom) % CHUNK_SIZE;
 }
 
@@ -1588,7 +1616,7 @@ static uint32_t hdma_table(void)
  * memory. */
 static void hdma(void)
 {
-   static const uint8_t regs[] = {0x00, 0x05, 0x0d, 0x0f, 0x11, 0x13, 0x21, 0x26, 0x28, 0x2c, 0x2e, 0x31, 0x32, 0x80, 0xff};
+   static const uint8_t regs[] = {0x00, 0x05, 0x07, 0x0b, 0x0d, 0x0d, 0x0f, 0x11, 0x13, 0x1a, 0x1b, 0x1c, 0x1d, 0x1f, 0x21, 0x23, 0x26, 0x28, 0x2a, 0x2c, 0x2e, 0x31, 0x32, 0x32, 0x80, 0xff};
    static const uint8_t reach[] = {1, 2, 1, 2, 4, 2, 1, 2};
    uint32_t channel = 4 + below(4), base = 0x4300 | channel << 4, control, reg, address = 0, bank;
 
@@ -1897,7 +1925,7 @@ static void wait_for_flag(uint32_t flag, bool clear)
    if (how == 9 && kind == SA1) /* at one that changes */
       peek(0x3100 + below(0xf0));
    if (how >= 10 && !c.quiet)
-      op0(0x78);
+      forbid_irq();
    if (how == 2)
    {
       /* a subroutine that does nothing */
@@ -1921,7 +1949,7 @@ static void wait_for_flag(uint32_t flag, bool clear)
    }
    look(flag, true);
    if (how >= 10 && !c.quiet)
-      op0(0x58);
+      allow_irq();
    filler(how == 8 ? 0 : long_loop);
    if (how == 5 && !c.sa1)
       op1(chance(50) ? 0x42 : 0xdb, 0); /* these wait for the next event here */
@@ -2023,12 +2051,12 @@ static void wait_main(void)
       if (!(c.nmitimen & 0x30))
          break;
       set_modes(true, c.x8);
-      op0(0x78);
+      forbid_irq();
       start = as.at;
       peek(0x4211);
       back(0x10, start);
       if (chance(70))
-         op0(0x58);
+         allow_irq();
       break;
    case 6: /* the sound CPU's answer */
    {
@@ -2170,12 +2198,12 @@ static void wait_sa1(void)
       break;
    case 2: /* a message */
       set_modes(true, c.x8);
-      op0(0x78);
+      forbid_irq();
       poke(0x220b, 0x80);
       start = as.at;
       peek(0x2301);
       back(0x10, start);
-      op0(0x58);
+      allow_irq();
       break;
    case 3:
       if (chance(90))
@@ -2372,7 +2400,7 @@ static void interrupts_off(void)
 static void interrupts_on(void)
 {
    c.quiet = false;
-   op0(0x58);
+   allow_irq();
    if (!c.sa1)
       nmi_on();
 }
