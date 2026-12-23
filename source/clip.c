@@ -1,7 +1,5 @@
 #include "../copyright"
 
-#include <stdlib.h>
-
 #include "snes9x.h"
 #include "memmap.h"
 #include "ppu.h"
@@ -26,14 +24,47 @@ typedef struct
     R.Right = MIN(A.Right, B.Right); \
 }
 
-static int IntCompare(const void* d1, const void* d2)
+/* There are never more than ten of these, mostly in order already: qsort()
+ * takes many times as long */
+static void SortPoints(uint32_t* Points, uint32_t Count)
 {
-   return *(uint32_t*) d1 - *(uint32_t*) d2;
+   uint32_t i;
+
+   for (i = 1; i < Count; i++)
+   {
+      const uint32_t Point = Points [i];
+      uint32_t j = i;
+
+      for (; j && Points [j - 1] > Point; j--)
+         Points [j] = Points [j - 1];
+      Points [j] = Point;
+   }
 }
 
-static int BandCompare(const void* d1, const void* d2)
+static void SortBands(Band* Bands, uint32_t Count)
 {
-   return ((Band*) d1)->Left  - ((Band*) d2)->Left;
+   uint32_t i;
+
+   for (i = 1; i < Count; i++)
+   {
+      const Band One = Bands [i];
+      uint32_t j = i;
+
+      for (; j && Bands [j - 1].Left > One.Left; j--)
+         Bands [j] = Bands [j - 1];
+      Bands [j] = One;
+   }
+}
+
+static INLINE void CopyBands(Band* To, const Band* From, uint32_t Count)
+{
+   uint32_t i;
+
+   for (i = 0; i < Count; i++)
+   {
+      To [i] = From [i];
+      STAY_A_LOOP();
+   }
 }
 
 /* Works out what the windows leave of every layer: Clip [0] is for the main
@@ -188,7 +219,7 @@ void ComputeClipWindows(ClipData* Clip, uint32_t Window)
                      {
                         B = Window2Enabled;
                         /* memmove converted: Different stack allocations [Neb] */
-                        memcpy(Bands, Win2, sizeof(Win2[0]) * Window2Enabled);
+                        CopyBands(Bands, Win2, Window2Enabled);
                      }
                      else
                      {
@@ -244,7 +275,7 @@ void ComputeClipWindows(ClipData* Clip, uint32_t Window)
                          * could also be empty). */
                         B = Window1Enabled;
                         /* memmove converted: Different stack allocations [Neb] */
-                        memcpy(Bands, Win1, sizeof(Win1[0]) * Window1Enabled);
+                        CopyBands(Bands, Win1, Window1Enabled);
                      }
                      else
                      {
@@ -351,13 +382,13 @@ void ComputeClipWindows(ClipData* Clip, uint32_t Window)
                   {
                      B = Window2Enabled;
                      /* memmove converted: Different stack allocations [Neb] */
-                     memcpy(Bands, Win2, sizeof(Win2[0]) * Window2Enabled);
+                     CopyBands(Bands, Win2, Window2Enabled);
                   }
                   else if (Window2Enabled == 1 && BAND_EMPTY(Win2[0]))
                   {
                      B = Window1Enabled;
                      /* memmove converted: Different stack allocations [Neb] */
-                     memcpy(Bands, Win1, sizeof(Win1[0]) * Window1Enabled);
+                     CopyBands(Bands, Win1, Window1Enabled);
                   }
                   else
                   {
@@ -380,7 +411,7 @@ void ComputeClipWindows(ClipData* Clip, uint32_t Window)
                      }
                      points [p++] = 256;
                      /* Sort them */
-                     qsort((void*) points, p, sizeof(points [0]), IntCompare);
+                     SortPoints(points, p);
                      for (i = 0; i < p; i += 2)
                      {
                         if (points [i] == points [i + 1])
@@ -438,7 +469,7 @@ void ComputeClipWindows(ClipData* Clip, uint32_t Window)
                      {
                         /* Now sort the bands into order */
                         B = j;
-                        qsort((void*) Bands, B, sizeof(Bands [0]), BandCompare);
+                        SortBands(Bands, B);
 
                         /* Now invert the area the bands cover */
                         j = 0;

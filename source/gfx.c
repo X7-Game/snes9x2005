@@ -932,7 +932,7 @@ static void GetOBJWindows(const ClipData* Clip, OBJWindow Windows [7])
       Windows[0].Value = false;
       for (clip = 0, i = 1; clip < clipcount; clip++)
       {
-         int32_t j;
+         int32_t j, n;
          if (Clip->Right[clip][4] <= Clip->Left[clip][4])
             continue;
          for (j = 0; j < i && Windows[j].Pos < Clip->Left[clip][4]; j++);
@@ -940,9 +940,8 @@ static void GetOBJWindows(const ClipData* Clip, OBJWindow Windows [7])
             Windows[j].Value = true;
          else
          {
-            /* memmove required: Overlapping addresses [Neb] */
-            if (j < i)
-               memmove(&Windows[j + 1], &Windows[j], sizeof(Windows[0]) * (i - j));
+            for (n = i; n > j; n--)
+               Windows[n] = Windows[n - 1];
             Windows[j].Pos = Clip->Left[clip][4];
             Windows[j].Value = true;
             i++;
@@ -950,9 +949,8 @@ static void GetOBJWindows(const ClipData* Clip, OBJWindow Windows [7])
          for (j = 0; j < i && Windows[j].Pos < Clip->Right[clip][4]; j++);
          if (j >= i || Windows[j].Pos != Clip->Right[clip][4])
          {
-            /* memmove required: Overlapping addresses [Neb] */
-            if (j < i)
-               memmove(&Windows[j + 1], &Windows[j], sizeof(Windows[0]) * (i - j));
+            for (n = i; n > j; n--)
+               Windows[n] = Windows[n - 1];
             Windows[j].Pos = Clip->Right[clip][4];
             Windows[j].Value = false;
             i++;
