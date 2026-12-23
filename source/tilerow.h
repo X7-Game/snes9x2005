@@ -83,8 +83,8 @@ typedef signed char tile_v4 __attribute__((vector_size(4)));
 #endif
 
 /* Colour math on two RGB565 pixels at once: a and b hold one in each half.
- * The green that counts has 5 bits; bit 5 is a copy of the result's top green
- * bit, as COLOR_ADD and COLOR_SUB in gfx.h leave it.
+ * Green has 5 bits, like the others, and the one below them is 0 in every
+ * colour; only halving leaves half a step in it.
  *
  * (a & b) + ((a ^ b) >> 1), without each field's lowest bit in the shift, is
  * half the sum of every field, and no field can spill into the next one. The
@@ -95,15 +95,11 @@ typedef signed char tile_v4 __attribute__((vector_size(4)));
 
 TILE_INLINE uint32_t ADD2(uint32_t a, uint32_t b)
 {
-   uint32_t x, half, over, sum;
-   if (b == 0)
-      return (a & 0xffdfffdfu) | ((a >> 5) & 0x00200020u);
-   x = a ^ b;
-   half = (a & b) + ((x & 0xf79ef79eu) >> 1);
-   over = half & 0x84108410u;
-   sum = ((half & 0x7bcf7bcfu) << 1) | (x & 0x08410841u);
-   sum |= (over << 1) - (over >> 4);
-   return sum | ((sum >> 5) & 0x00200020u);
+   uint32_t x = a ^ b;
+   uint32_t half = (a & b) + ((x & 0xf79ef79eu) >> 1);
+   uint32_t over = half & 0x84108410u;
+   uint32_t sum = ((half ^ over) << 1) | (x & 0x08410841u);
+   return sum | ((over << 1) - (over >> 4));
 }
 
 TILE_INLINE uint32_t ADDHALF2(uint32_t a, uint32_t b)
@@ -112,15 +108,14 @@ TILE_INLINE uint32_t ADDHALF2(uint32_t a, uint32_t b)
 }
 
 /* a - b as a + (31 - b) + 1: half of that, rounded up, has its top bit set
- * where a >= b. Green takes part with its 6th bit, as in COLOR_SUB. */
+ * where a >= b. */
 TILE_INLINE uint32_t SUB2(uint32_t a, uint32_t b)
 {
    uint32_t x = a ^ b;
    uint32_t half = (a | ~b) - ((~x & 0xf7def7deu) >> 1);
    uint32_t fits = half & 0x84108410u;
-   uint32_t diff = ((half & 0x7bef7befu) << 1) | (x & 0x08010801u);
-   diff &= (fits << 1) - (fits >> 4);
-   return diff | ((diff >> 5) & 0x00200020u);
+   uint32_t diff = ((half ^ fits) << 1) | (x & 0x08010801u);
+   return diff & ((fits << 1) - (fits >> 4));
 }
 
 TILE_INLINE uint32_t SUBHALF2(uint32_t a, uint32_t b)
@@ -156,11 +151,14 @@ TILE_INLINE uint32_t MathSub2(const int kind, uint32_t c, uint32_t sub)
    }
 }
 
+/* in most games it's black if there is anything on the sub-screen */
+#define FIXED_CHANGES(kind, fixed) ((fixed) != 0 || (kind) == TILE_FADD1_2 || (kind) == TILE_FSUB1_2)
+
 /* two pixels whose sub-screen depths (sd, one byte each) are not alike:
  * 0 = nothing behind, 1 = the fixed colour, more = the sub-screen's pixel */
 TILE_INLINE uint32_t MathMixed2(const int kind, uint32_t c, uint32_t sd, uint32_t fixed, uint32_t sub)
 {
-   uint32_t f = MathFixed2(kind, c, fixed);
+   uint32_t f = FIXED_CHANGES(kind, fixed) ? MathFixed2(kind, c, fixed) : c;
    uint32_t s = MathSub2(kind, c, sub);
    uint32_t lo = (sd & 0xff) == 0 ? c : (sd & 0xff) == 1 ? f : s;
    uint32_t hi = (sd & 0xff00) == 0 ? c : (sd & 0xff00) == 0x100 ? f : s;
@@ -239,8 +237,11 @@ TILE_INLINE void MathLine4(const int kind, uint32_t* c01, uint32_t* c23, const u
    if (sd == X4(1))
    {
       uint32_t fixed = FIXED_COLOUR(m, dp);
-      *c01 = MathFixed2(kind, *c01, fixed);
-      *c23 = MathFixed2(kind, *c23, fixed);
+      if (FIXED_CHANGES(kind, fixed))
+      {
+         *c01 = MathFixed2(kind, *c01, fixed);
+         *c23 = MathFixed2(kind, *c23, fixed);
+      }
       return;
    }
    if (kind == TILE_FADD1_2 || kind == TILE_FSUB1_2)

@@ -239,10 +239,6 @@ static INLINE uint16_t COLOR_ADD(uint16_t C1, uint16_t C2)
 	int rgbsaturate = (((g & (0x20 << GREEN_SHIFT_BITS)) | rbcarry) >> 5) * 0x1f;
 	uint16_t retval = (rb & (RED_MASK | BLUE_MASK)) | (g & GREEN_MASK) | rgbsaturate;
 
-#if GREEN_SHIFT_BITS == 6
-	retval         |= (retval & 0x0400) >> 5;
-#endif
-
 	return retval;
 #endif
 }
@@ -269,10 +265,6 @@ static INLINE uint16_t COLOR_SUB(uint16_t C1, uint16_t C2)
 	int g           = ((C1 & (SECOND_COLOR_MASK)) | (0x20 << GREEN_SHIFT_BITS)) - (C2 & (SECOND_COLOR_MASK));
 	int rgbsaturate = (((g & (0x20 << GREEN_SHIFT_BITS)) | rbcarry) >> 5) * 0x1f;
 	uint16_t retval = ((rb & (THIRD_COLOR_MASK | FIRST_COLOR_MASK)) | (g & SECOND_COLOR_MASK)) & rgbsaturate;
-
-#if GREEN_SHIFT_BITS == 6
-	retval         |= (retval & 0x0400) >> 5;
-#endif
 
 	return retval;
 }

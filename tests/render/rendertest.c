@@ -747,6 +747,10 @@ static void draw_frame(Core* c)
    finish_frame(c);
 }
 
+/* What counts of a pixel: green has five bits like the others, but the original
+ * also sets the one below them in bright colours that went through colour math */
+#define PIXEL_BITS 0xffdf
+
 /* Both cores side by side, to find what makes their registers different */
 static void trace_frame(void)
 {
@@ -824,7 +828,7 @@ static bool compare(uint32_t number, bool quiet)
       if (!memcmp(a, b, (size_t) width[0] * 2))
          continue;
       for (x = 0; x < width[0]; x++)
-         if (a[x] != b[x])
+         if ((a[x] ^ b[x]) & PIXEL_BITS)
          {
             if (!different++)
                fx = x, fy = y;
