@@ -56,6 +56,7 @@ typedef struct
    uint16_t ScreenColors [256];
    int32_t  PreviousLine;
    int32_t  CurrentLine;
+   int32_t  KeptLine;
    int32_t  Controller;
    uint32_t Joypads   [5];
    uint32_t SuperScope;
@@ -203,6 +204,7 @@ typedef struct
 } SDMA;
 
 void S9xUpdateScreen(void);
+void S9xUpdateKeptLines(void);
 void S9xResetPPU(void);
 void S9xSoftResetPPU(void);
 void S9xFixColourBrightness(void);
@@ -250,6 +252,24 @@ static INLINE void FLUSH_REDRAW(void)
 {
    if (IPPU.PreviousLine != IPPU.CurrentLine)
       S9xUpdateScreen();
+}
+
+/* The fixed colour and colour 0 change without FLUSH_REDRAW(), as the lines
+ * before the change have their own in GFX.LineFixedColour and LineBackColour.
+ * But some other things also change without it, and then the lines since the
+ * last FLUSH_REDRAW() are drawn with the new value. So that these stay the
+ * same lines, KEEP_LINES() is there instead of the FLUSH_REDRAW() for the
+ * colours: the lines so far are not to see such a change. FLUSH_KEPT_LINES()
+ * comes before the change and draws them. */
+static INLINE void KEEP_LINES(void)
+{
+   IPPU.KeptLine = IPPU.CurrentLine;
+}
+
+static INLINE void FLUSH_KEPT_LINES(void)
+{
+   if (IPPU.KeptLine > IPPU.PreviousLine)
+      S9xUpdateKeptLines();
 }
 
 static INLINE void REGISTER_2104(uint8_t byte)
@@ -439,6 +459,8 @@ static INLINE void REGISTER_2122(uint8_t Byte)
       {
          if (PPU.CGADD)
             FLUSH_REDRAW();
+         else
+            KEEP_LINES();
          PPU.CGDATA[PPU.CGADD] &= 0x00FF;
          PPU.CGDATA[PPU.CGADD] |= (Byte & 0x7f) << 8;
          IPPU.ColorsChanged = true;
@@ -452,6 +474,8 @@ static INLINE void REGISTER_2122(uint8_t Byte)
    {
       if (PPU.CGADD)
          FLUSH_REDRAW();
+      else
+         KEEP_LINES();
       PPU.CGDATA[PPU.CGADD] &= 0x7F00;
       PPU.CGDATA[PPU.CGADD] |= Byte;
       IPPU.ColorsChanged = true;

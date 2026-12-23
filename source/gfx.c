@@ -389,7 +389,7 @@ void S9xStartScreenRefresh(void)
 {
    if (IPPU.RenderThisFrame)
    {
-      IPPU.PreviousLine = IPPU.CurrentLine = 0;
+      IPPU.PreviousLine = IPPU.CurrentLine = IPPU.KeptLine = 0;
 
       if (PPU.BGMode == 5 || PPU.BGMode == 6)
          IPPU.Interlace = (Memory.FillRAM[0x2133] & 1);
@@ -3838,4 +3838,14 @@ void S9xUpdateScreen(void)
    }
 
    IPPU.PreviousLine = IPPU.CurrentLine;
+}
+
+/* The same for the lines up to IPPU.KeptLine - 1 (see KEEP_LINES()) */
+void S9xUpdateKeptLines(void)
+{
+   int32_t CurrentLine = IPPU.CurrentLine;
+
+   IPPU.CurrentLine = IPPU.KeptLine;
+   S9xUpdateScreen();
+   IPPU.CurrentLine = CurrentLine;
 }

@@ -178,6 +178,7 @@ void S9xSetPPU(uint8_t Byte, uint16_t Address)
          }
          break;
       case 0x2102: /* Sprite write address (low) */
+         FLUSH_KEPT_LINES();
          PPU.OAMAddr = ((Memory.FillRAM[0x2103] & 1) << 8) | Byte;
          PPU.OAMFlip = 2;
          PPU.SavedOAMAddr = PPU.OAMAddr;
@@ -188,6 +189,7 @@ void S9xSetPPU(uint8_t Byte, uint16_t Address)
          }
          break;
       case 0x2103: /* Sprite register write address (high), sprite priority rotation bit. */
+         FLUSH_KEPT_LINES();
          PPU.OAMAddr = ((Byte & 1) << 8) | Memory.FillRAM[0x2102];
 
          PPU.OAMPriorityRotation = (Byte & 0x80) ? 1 : 0;
@@ -211,6 +213,7 @@ void S9xSetPPU(uint8_t Byte, uint16_t Address)
          PPU.SavedOAMAddr = PPU.OAMAddr;
          break;
       case 0x2104: /* Sprite register write */
+         FLUSH_KEPT_LINES();
          REGISTER_2104(Byte);
          break;
       case 0x2105: /* Screen mode (0 - 7), background tile sizes and background 3 priority */
@@ -336,10 +339,12 @@ void S9xSetPPU(uint8_t Byte, uint16_t Address)
          IPPU.FirstVRAMRead = true;
          break;
       case 0x2118: /* VRAM write data (low) */
+         FLUSH_KEPT_LINES();
          IPPU.FirstVRAMRead = true;
          REGISTER_2118(Byte);
          break;
       case 0x2119: /* VRAM write data (high) */
+         FLUSH_KEPT_LINES();
          IPPU.FirstVRAMRead = true;
          REGISTER_2119(Byte);
          break;
@@ -517,8 +522,8 @@ void S9xSetPPU(uint8_t Byte, uint16_t Address)
       case 0x2132:
          if (Byte != Memory.FillRAM [0x2132])
          {
-            /* Colour data for fixed colour addition/subtraction: the lines
-             * before this one have it in GFX.LineFixedColour */
+            KEEP_LINES();
+            /* Colour data for fixed colour addition/subtraction */
             if (Byte & 0x80)
                PPU.FixedColourBlue = Byte & 0x1f;
             if (Byte & 0x40)
@@ -530,6 +535,7 @@ void S9xSetPPU(uint8_t Byte, uint16_t Address)
       case 0x2133: /* Screen settings */
          if (Byte != Memory.FillRAM [0x2133])
          {
+            FLUSH_KEPT_LINES();
             if (Byte & 0x04)
             {
                PPU.ScreenHeight = SNES_HEIGHT_EXTENDED;
@@ -1772,7 +1778,7 @@ static void CommonPPUReset()
    for (c = 0; c < 256; c++)
       IPPU.ScreenColors [c] = c;
    S9xFixColourBrightness();
-   IPPU.PreviousLine = IPPU.CurrentLine = 0;
+   IPPU.PreviousLine = IPPU.CurrentLine = IPPU.KeptLine = 0;
 
    if (Settings.ControllerOption == 0)
       IPPU.Controller = SNES_MAX_CONTROLLER_OPTIONS - 1;

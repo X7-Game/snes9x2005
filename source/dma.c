@@ -56,6 +56,9 @@ void S9xDoDMA(uint8_t Channel)
    }
    switch (d->BAddress)
    {
+      case 0x04:
+         FLUSH_KEPT_LINES();
+         break;
       case 0x18:
       case 0x19:
          if (IPPU.RenderThisFrame)
@@ -650,6 +653,7 @@ static INLINE void write_register(uint32_t reg, uint8_t byte)
    }
    else if (*now != byte)
    {
+      KEEP_LINES();
       if (byte & 0x80)
          PPU.FixedColourBlue = byte & 0x1f;
       if (byte & 0x40)

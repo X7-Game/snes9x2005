@@ -12,6 +12,8 @@
  *    --mode N      only background mode N (0-7)
  *    --keep-going  do not stop at the first difference
  *    --quiet       print only the summary line
+ *    --dump        print what is written to the registers, line by line, for
+ *                  a case that differs
  *    --time        draw each case 20 times with each core and print how
  *                  long the two took
  *    --fill A B    fill the buffers of the first core with the byte A and
@@ -301,12 +303,12 @@ static uint8_t make_mode(int only)
 /* The changes on the way down the screen. each[] says how often (in percent
  * of the lines) every kind of them comes. */
 enum { EV_SCROLL, EV_SCROLL_ALL, EV_WINDOW, EV_MATH, EV_LAYERS, EV_MODE7, EV_MODE, EV_MAP,
-       EV_COLOUR, EV_VRAM, EV_SPRITES, EV_MOSAIC, EV_BLANK, EV_SKY, EVENTS };
+       EV_COLOUR, EV_VRAM, EV_SPRITES, EV_OAM, EV_MOSAIC, EV_BLANK, EV_SKY, EV_SETINI, EVENTS };
 
 static void make_frame(uint32_t number, int only_mode)
 {
    uint8_t each[EVENTS];
-   uint32_t i, y, height, small = below(3);
+   uint32_t i, y, small = below(3);
    uint8_t m, setini;
 
    rng_state = number * 0x2545f491u + 0x1234567u;
@@ -371,8 +373,7 @@ static void make_frame(uint32_t number, int only_mode)
       for (i = 0; i < EVENTS; i++)
          each[i] |= (uint8_t) below(3);
 
-   height = (setini & 4) ? 239 : 224;
-   for (y = 0; y < height; y++)
+   for (y = 0; y < ((setini & 4) ? 239 : 224); y++)
    {
       line();
       if (chance(each[EV_SCROLL]))
@@ -404,21 +405,43 @@ static void make_frame(uint32_t number, int only_mode)
       }
       if (chance(each[EV_VRAM]))
       {
-         /* the video memory can only be written while the screen is blanked */
-         w(0x2100, 0x80);
+         /* the SNES only allows it while the screen is blanked, the cores
+          * always do */
+         bool blank = chance(50);
+         if (blank)
+            w(0x2100, 0x80);
          w(0x2115, 0x80);
          w(0x2116, byte());
          w(0x2117, byte());
          w(0x2118, byte());
-         w(0x2119, byte());
-         w(0x2100, brightness);
+         if (chance(80))
+            w(0x2119, byte());
+         if (blank)
+            w(0x2100, brightness);
       }
       if (chance(each[EV_SPRITES]))
          w(0x2101, byte());
+      if (chance(each[EV_OAM]))
+      {
+         /* which sprite comes first, and now and then a part of one */
+         if (chance(70))
+         {
+            w(0x2102, byte());
+            w(0x2103, (uint8_t) ((chance(70) ? 0x80 : 0) | (byte() & 1)));
+         }
+         for (i = chance(50) ? below(4) : 0; i; i--)
+            w(0x2104, byte());
+      }
       if (chance(each[EV_MOSAIC]))
          w(0x2106, chance(60) ? 0 : byte());
       if (chance(each[EV_BLANK]))
          set_brightness(chance(60) ? 15 : byte());
+      if (chance(each[EV_SETINI]))
+      {
+         /* interlace, pseudo hi-res and EXTBG, and now and then the height */
+         setini ^= byte() & (chance(15) ? 0x4d : 0x49);
+         w(0x2133, setini);
+      }
       if (chance(each[EV_SKY]))
       {
          /* the fixed colour, the backdrop's, or both */
@@ -458,6 +481,25 @@ static void draw_frame(Core* c)
       }
    }
    c->end_frame();
+}
+
+/* the register writes of a frame, by line, without the colours and sprites */
+static void print_frame(void)
+{
+   int i, y = 0, printed = -1;
+   for (i = 0; i < op_count; i++)
+   {
+      if (ops[i].op == OP_LINE)
+         y++;
+      else if (ops[i].address != 0x2104 && ops[i].address != 0x2122)
+      {
+         if (printed != y)
+            printf("\nline %d:", y);
+         printf(" %04x=%02x", ops[i].address, ops[i].value);
+         printed = y;
+      }
+   }
+   printf("\n");
 }
 
 static bool compare(uint32_t number, bool quiet)
@@ -538,12 +580,12 @@ int main(int argc, char** argv)
 {
    uint32_t seed = 1, cases = 3000, n, failed = 0;
    int only_mode = -1, i, modes[8] = { 0 };
-   bool keep_going = false, quiet = false, timed = false;
+   bool keep_going = false, quiet = false, timed = false, dump = false;
    int fill[2] = { -1, -1 };
 
    if (argc < 3)
    {
-      fprintf(stderr, "usage: rendertest NEW.so REF.so [--seed N] [--cases N] [--mode N] [--keep-going] [--quiet] [--time]\n");
+      fprintf(stderr, "usage: rendertest NEW.so REF.so [--seed N] [--cases N] [--mode N] [--keep-going] [--quiet] [--time] [--dump]\n");
       return 2;
    }
    for (i = 3; i < argc; i++)
@@ -560,6 +602,8 @@ int main(int argc, char** argv)
          quiet = true;
       else if (!strcmp(argv[i], "--time"))
          timed = true;
+      else if (!strcmp(argv[i], "--dump"))
+         dump = true;
       else if (!strcmp(argv[i], "--fill") && i + 2 < argc)
       {
          fill[0] = (int) strtol(argv[++i], NULL, 0);
@@ -591,6 +635,8 @@ int main(int argc, char** argv)
       if (!compare(seed + n, quiet))
       {
          failed++;
+         if (dump)
+            print_frame();
          if (!keep_going)
          {
             n++;
