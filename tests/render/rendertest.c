@@ -119,6 +119,7 @@ static uint8_t ram[0x10000];   /* the tables for H-DMA, and what DMA copies */
 static bool hdma, dma;
 static uint8_t hdma_channels;
 static int mode;               /* the frame's first mode */
+static bool usual;             /* more like the pictures of games */
 static bool skipped;           /* nothing is drawn */
 static uint8_t brightness;     /* the last value for $2100 */
 
@@ -224,7 +225,7 @@ static void make_sprites(void)
       w(0x2104, byte());
       w(0x2104, (uint8_t) y);
       w(0x2104, byte());
-      w(0x2104, byte());
+      w(0x2104, usual ? byte() | 0x10 : byte());
    }
    for (i = 0; i < 32; i++)
       w(0x2104, kind == 3 ? byte() : kind == 4 ? 0 : byte() & byte());
@@ -263,10 +264,12 @@ static void set_window(void)
       a = b;
       b = t;
    }
-   if (chance(10))
+   if (chance(usual ? 30 : 10))
       a = 0;
-   if (chance(10))
-      b = 255;
+   if (chance(usual ? 30 : 10))
+      b = 255 - chance(50);
+   if (usual && chance(30))
+      b = a + below(16) - 3u;
    i = chance(50) ? 2 : 0;
    set_window_end(i, a);
    set_window_end(i + 1, b);
@@ -284,8 +287,17 @@ static void move_window(void)
 
 static void set_math(void)
 {
-   w(0x2130, chance(60) ? (uint8_t) (byte() & 0x03) : byte());
-   w(0x2131, byte());
+   if (usual)
+   {
+      /* the backdrop and most layers, in a part of the lines or in all */
+      w(0x2130, (uint8_t) (below(4) << 4 | (chance(20) ? 2 : 0) | (chance(5) ? byte() : 0)));
+      w(0x2131, byte() | (chance(70) ? 0x21 : 0));
+   }
+   else
+   {
+      w(0x2130, chance(60) ? (uint8_t) (byte() & 0x03) : byte());
+      w(0x2131, byte());
+   }
    if (chance(30))
       w(0x2132, 0xe0);
    if (chance(70))
@@ -298,6 +310,13 @@ static void set_math(void)
 
 static void set_layers(void)
 {
+   if (usual)
+   {
+      w(0x212c, (uint8_t) (byte() | 0x11));
+      w(0x212d, chance(80) ? 0 : byte());
+      w(0x212e, chance(50) ? 0 : 0x10);
+      return;
+   }
    w(0x212c, (uint8_t) (byte() | (chance(50) ? 0x1f : 0)));
    w(0x212d, byte());
    if (chance(50))
@@ -330,7 +349,7 @@ static void set_mode7(void)
 static uint8_t make_mode(int only)
 {
    static const uint8_t modes[16] = { 0, 0, 1, 1, 1, 1, 2, 2, 2, 3, 4, 4, 5, 6, 7, 7 };
-   uint32_t m = only >= 0 ? (uint32_t) only : modes[below(16)];
+   uint32_t m = only >= 0 ? (uint32_t) only : usual && chance(40) ? 7 : modes[below(16)];
    return (uint8_t) (m | (chance(40) ? byte() & 0xf0 : 0) | (chance(50) ? 8 : 0));
 }
 
@@ -517,6 +536,7 @@ static void make_frame(uint32_t number, int only_mode)
    few = chance(50) ? 0 : 1 + below(8);
    first_colour = byte();
    skipped = chance(4);
+   usual = chance(25);
 
    make_vram();
    m = make_mode(only_mode);
@@ -525,7 +545,7 @@ static void make_frame(uint32_t number, int only_mode)
    w(0x2100, 0x80);
    /* overscan, and now and then interlace, pseudo hi-res and EXTBG */
    setini = chance(80) ? 0 : byte() & 0x4d;
-   if (mode == 7 && chance(40))
+   if (mode == 7 && chance(usual ? 5 : 40))
       setini |= 0x40;
    w(0x2133, setini);
    w(0x2105, m);
@@ -538,9 +558,9 @@ static void make_frame(uint32_t number, int only_mode)
       set_scroll(i, rnd() >> 8);
    w(0x211a, byte());
    set_mode7();
-   w(0x2123, chance(50) ? 0 : byte());
-   w(0x2124, chance(50) ? 0 : byte());
-   w(0x2125, chance(50) ? 0 : byte());
+   w(0x2123, usual || chance(50) ? 0 : byte());
+   w(0x2124, usual || chance(50) ? 0 : byte());
+   w(0x2125, usual ? byte() & (chance(70) ? 0xf0 : 0xff) : chance(50) ? 0 : byte());
    w(0x212a, byte());
    w(0x212b, byte());
    w(0x212e, 0);

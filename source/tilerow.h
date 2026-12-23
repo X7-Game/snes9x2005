@@ -71,6 +71,7 @@ enum
 /* Bit 7 of each byte: that byte of p (a pixel) is not 0. */
 #if defined(__mips_dsp)
 typedef signed char tile_v4 __attribute__((vector_size(4)));
+typedef short tile_v2 __attribute__((vector_size(4)));
 #define OPAQUE4(p) ((uint32_t) __builtin_mips_addu_s_qb((tile_v4) (uint32_t) (p), (tile_v4) 0x7f7f7f7fu))
 #else
 #define OPAQUE4(p) ((((p) & 0x7f7f7f7fu) + 0x7f7f7f7fu) | (p))
@@ -668,90 +669,332 @@ TILE_INLINE void DrawOBJPart(const int kind, const OBJTile* t, uint16_t* sp, uin
 
 /* Mode 7: columns Left to Right - 1 of line Line. The background is a map of
  * 128 x 128 tiles, stretched and turned: the first pixel is at X, Y in it and
- * every next one DX, DY further, all in 1/256 pixels. A pixel's index has its
- * depth (one of two) in the bit that PriorityMask has. */
-TILE_INLINE uint32_t Mode7Pixel(const uint8_t* vram, uint32_t X, uint32_t Y)
+ * every next one DX, DY further, all in 1/256 pixels.
+ *
+ * In video memory every even byte is a tile's number in the map, and every odd
+ * one a pixel of a tile. Here they have been copied to a place of their own
+ * each: that is half as much memory to go through, and a place in it is found
+ * with less work. That work is what takes the time, so there is a loop for
+ * lines that are not turned (DY is 0), and one for those that are not stretched
+ * either. */
+#define MODE7_BITS 18
+#define MODE7_SIZE (1 << MODE7_BITS)      /* of the map, in 1/256 pixels */
+
+static uint8_t Mode7Map [0x4000] __attribute__((aligned(64)));
+static uint8_t Mode7Tiles [0x4000] __attribute__((aligned(64)));
+
+/* the pixels of a line, before they are drawn */
+static uint8_t Mode7Row [8 + SNES_WIDTH + 8] __attribute__((aligned(8)));
+
+/* The Size lowest bits of From, in place of those at Pos in To */
+#if defined(__mips_isa_rev) && __mips_isa_rev >= 2
+#define INSERT_BITS(To, From, Pos, Size) __asm__("ins\t%0,%1," #Pos "," #Size : "+d" (To) : "d" (From))
+#else
+#define INSERT_BITS(To, From, Pos, Size) \
+   ((To) = ((To) & ~((0xffffffffu >> (32 - (Size))) << (Pos))) | (((From) & (0xffffffffu >> (32 - (Size)))) << (Pos)))
+#endif
+
+/* SHIFT_IN: the Size highest bits of To become its lowest ones, with From in
+ * front. EVEN_BYTES: the even bytes of two words. */
+#if defined(__mips_dspr2)
+#define SHIFT_IN(To, From, Size) ((To) = (uint32_t) __builtin_mips_prepend((int32_t) (To), (int32_t) (From), 32 - (Size)))
+#define EVEN_BYTES(a, b) ((uint32_t) __builtin_mips_precr_qb_ph((tile_v2) (uint32_t) (b), (tile_v2) (uint32_t) (a)))
+#else
+#define SHIFT_IN(To, From, Size) ((To) = ((From) << (Size)) | ((To) >> (32 - (Size))))
+#define EVEN_BYTES(a, b) \
+   (((a) & 0xff) | (((a) >> 8) & 0xff00) | (((b) << 16) & 0xff0000) | (((b) << 8) & 0xff000000u))
+#endif
+
+#if defined(__mips_dsp)
+#define BYTE_AT(p, i) ((uint32_t) __builtin_mips_lbux((void*) (p), (int32_t) (i)))
+#define ODD_BYTES(a, b) ((uint32_t) __builtin_mips_precrq_qb_ph((tile_v2) (uint32_t) (b), (tile_v2) (uint32_t) (a)))
+#else
+#define BYTE_AT(p, i) ((uint32_t) (p)[i])
+#define ODD_BYTES(a, b) \
+   ((((a) >> 8) & 0xff) | (((a) >> 16) & 0xff00) | (((b) << 8) & 0xff0000) | ((b) & 0xff000000u))
+#endif
+
+/* Brings the copies up to date. For every 64 bytes of video memory there is a
+ * flag of the cache for 256-colour tiles, which is 0 after they were changed. */
+void CopyMode7(void)
 {
-   uint32_t tile = vram[((Y >> 3) & 0x7f00) | ((X >> 10) & 0xfe)];
-   return vram[1 + ((tile << 7) | ((Y >> 4) & 0x70) | ((X >> 7) & 0xe))];
+   uint8_t* const Copied = IPPU.TileCached [TILE_8BIT];
+   uint32_t n, i;
+
+   for (n = 0; n < 512; n++)
+   {
+      const uint8_t* from = Memory.VRAM + n * 64;
+      uint8_t* map = Mode7Map + n * 32;
+      uint8_t* tile = Mode7Tiles + n * 32;
+
+      if (!(n & 3) && LOADW(Copied + n) == X4(MODE7_COPIED))
+      {
+         n += 3;
+         continue;
+      }
+      if (Copied [n] == MODE7_COPIED)
+         continue;
+      Copied [n] = MODE7_COPIED;
+      /* changes come in large pieces, most of them */
+      PREFETCH(from + 128);
+      PREFETCH(from + 160);
+      NEW_LINE(map);
+      NEW_LINE(tile);
+      for (i = 0; i < 32; i += 4, from += 8)
+      {
+         uint32_t w0 = LOADW(from);
+         uint32_t w1 = LOADW(from + 4);
+         STOREW(map + i, EVEN_BYTES(w0, w1));
+         STOREW(tile + i, ODD_BYTES(w0, w1));
+      }
+   }
 }
 
-#define MODE7_OUTSIDE(X, Y) (((X) | (Y)) & 0xfffc0000u)
+/* All loops can put palette indexes in p, or if it is NULL colours in sp. X and
+ * Y are shifted up here, so that the map begins again where they overflow. */
+#define MODE7_PUT(n, Pixel) \
+   do { \
+      if (p) \
+         p [n] = (uint8_t) (Pixel); \
+      else \
+         sp [n] = (uint16_t) COLOUR_AT(pal, (Pixel) << 1); \
+   } while (0)
 
+#define MODE7_TURNED_PIXEL(n) \
+   do { \
+      uint32_t place = X; \
+      uint32_t pixel = X >> 22; \
+      const uint32_t line = Y >> 22; \
+      const uint32_t row = Y >> 25; \
+      X += DX; \
+      Y += DY; \
+      SHIFT_IN(place, row, 7); \
+      INSERT_BITS(pixel, line, 3, 3); \
+      place = BYTE_AT(Mode7Map, place); \
+      INSERT_BITS(pixel, place, 6, 26); \
+      pixel = BYTE_AT(Mode7Tiles, pixel); \
+      MODE7_PUT(n, pixel); \
+   } while (0)
+
+TILE_INLINE void Mode7Turned(uint8_t* p, uint16_t* sp, const uint16_t* pal, uint32_t X, uint32_t Y, uint32_t DX, uint32_t DY, int32_t n)
+{
+   X <<= 32 - MODE7_BITS;
+   Y <<= 32 - MODE7_BITS;
+   DX <<= 32 - MODE7_BITS;
+   DY <<= 32 - MODE7_BITS;
+   do
+   {
+      MODE7_TURNED_PIXEL(0);
+      MODE7_TURNED_PIXEL(1);
+      MODE7_TURNED_PIXEL(2);
+      MODE7_TURNED_PIXEL(3);
+      if (p)
+         p += 4;
+      else
+         sp += 4;
+   } while ((n -= 4) > 0);
+}
+
+#define MODE7_STRAIGHT_PIXEL(n) \
+   do { \
+      uint32_t pixel = BYTE_AT(map, X >> 25) << 6; \
+      const uint32_t column = X >> 22; \
+      X += DX; \
+      INSERT_BITS(pixel, column, 0, 3); \
+      pixel = BYTE_AT(tile0, pixel); \
+      MODE7_PUT(n, pixel); \
+   } while (0)
+
+TILE_INLINE void Mode7Straight(uint8_t* p, uint16_t* sp, const uint16_t* pal, uint32_t X, uint32_t Y, uint32_t DX, int32_t n)
+{
+   /* the row of the map, and in tile 0 the row that these pixels are in */
+   const uint8_t* map = Mode7Map + ((Y >> 4) & 0x3f80);
+   const uint8_t* tile0 = Mode7Tiles + ((Y >> 5) & 0x38);
+
+   X <<= 32 - MODE7_BITS;
+   DX <<= 32 - MODE7_BITS;
+   do
+   {
+      MODE7_STRAIGHT_PIXEL(0);
+      MODE7_STRAIGHT_PIXEL(1);
+      MODE7_STRAIGHT_PIXEL(2);
+      MODE7_STRAIGHT_PIXEL(3);
+      if (p)
+         p += 4;
+      else
+         sp += 4;
+   } while ((n -= 4) > 0);
+}
+
+/* Neither turned nor stretched: whole tiles, and the first one can begin up to
+ * 7 pixels in front of p. */
+TILE_NOINLINE void Mode7Unscaled(uint8_t* p, uint32_t X, uint32_t Y, int32_t n)
+{
+   const uint8_t* map = Mode7Map + ((Y >> 4) & 0x3f80);
+   const uint8_t* tile0 = Mode7Tiles + ((Y >> 5) & 0x38);
+   uint32_t place = (X >> 11) & 0x7f;
+
+   X = (X >> 8) & 7;
+   p -= X;
+   n += X;
+   do
+   {
+      const uint8_t* tile = tile0 + (map[place] << 6);
+      uint32_t p0 = LOADW(tile);
+      uint32_t p1 = LOADW(tile + 4);
+
+      place = (place + 1) & 0x7f;
+      STOREU(p, p0);
+      STOREU(p + 4, p1);
+      p += 8;
+   } while ((n -= 8) > 0);
+}
+
+TILE_NOINLINE void Mode7TurnedRow(uint8_t* p, uint32_t X, uint32_t Y, uint32_t DX, uint32_t DY, int32_t n)
+{
+   Mode7Turned(p, NULL, NULL, X, Y, DX, DY, n);
+}
+
+TILE_NOINLINE void Mode7StraightRow(uint8_t* p, uint32_t X, uint32_t Y, uint32_t DX, int32_t n)
+{
+   Mode7Straight(p, NULL, NULL, X, Y, DX, n);
+}
+
+/* What is around the map, if it is not the map again: nothing, or tile 0
+ * everywhere. Pixels From to To - 1 of the row. Returns whether there is
+ * anything. */
+static bool Mode7Outside(const Mode7Line* l, uint8_t* p, int32_t From, int32_t To)
+{
+   uint32_t Pixels [2] = {0, 0};
+   int32_t i;
+
+   if (l->Repeat == 3)
+   {
+      const uint8_t* tile = Mode7Tiles + l->OutsideLine * 8;
+      int32_t at = l->OutsideX + From * l->OutsideStep;
+      for (i = 0; i < 8; i++, at += l->OutsideStep)
+         ((uint8_t*) Pixels)[i] = tile[at & 7];
+   }
+   for (i = From; i < To; i += 8)
+   {
+      STOREU(p + i, Pixels[0]);
+      STOREU(p + i + 4, Pixels[1]);
+   }
+   return Pixels[0] || Pixels[1];
+}
+
+/* Which of the pixels have 0 <= At + n * Step < MODE7_SIZE: First to End - 1 */
+static void Mode7Inside(int32_t At, int32_t Step, int32_t* First, int32_t* End)
+{
+   int32_t n;
+
+   if (Step < 0)
+   {
+      At = MODE7_SIZE - 1 - At;
+      Step = -Step;
+   }
+   if (Step == 0)
+   {
+      if (At < 0 || At >= MODE7_SIZE)
+         *End = 0;
+      return;
+   }
+   if (At < 0 && *First < (n = (-At + Step - 1) / Step))
+      *First = n;
+   if (*End > (n = At >= MODE7_SIZE ? 0 : (MODE7_SIZE - At + Step - 1) / Step))
+      *End = n;
+}
+
+/* whether there are pixels outside of the map, of n */
+#define MODE7_ANY_OUTSIDE(l, n) \
+   ((l)->Repeat && (((l)->X | (l)->Y | ((l)->X + ((n) - 1) * (l)->DX) | ((l)->Y + ((n) - 1) * (l)->DY)) >> MODE7_BITS))
+
+/* Returns false if there is nothing to draw, and the row is all 0. */
+static bool GetMode7Row(const Mode7Line* l, uint8_t* p, int32_t n)
+{
+   int32_t First = 0, End = n;
+
+   if (MODE7_ANY_OUTSIDE(l, n))
+   {
+      Mode7Inside((int32_t) l->X, (int32_t) l->DX, &First, &End);
+      Mode7Inside((int32_t) l->Y, (int32_t) l->DY, &First, &End);
+      if (First >= End)
+         return Mode7Outside(l, p, 0, n);
+      if (First > 0)
+         Mode7Outside(l, p, 0, First);
+   }
+   if (l->DY)
+      Mode7TurnedRow(p + First, l->X + First * l->DX, l->Y + First * l->DY, l->DX, l->DY, End - First);
+   else if (l->DX == 0x100 && First == 0)
+      Mode7Unscaled(p, l->X, l->Y, End);
+   else
+      Mode7StraightRow(p + First, l->X + First * l->DX, l->Y, l->DX, End - First);
+   if (End < n)
+      Mode7Outside(l, p, End, n);
+   return true;
+}
+
+/* Then they are drawn, 4 at a time. An index has its pixel's depth (one of
+ * two) in the bit that PriorityMask has. */
 TILE_INLINE void DrawMode7Line(const int kind, const Mode7Line* l, uint32_t Line, uint32_t Left, uint32_t Right)
 {
-   const uint8_t* vram = Memory.VRAM;
+   const uint8_t* p = Mode7Row + 8;
    const uint16_t* pal = l->Colours;
-   uint32_t X = l->X, Y = l->Y;
-   const uint32_t DX = l->DX, DY = l->DY;
    const uint32_t priority = X4(l->PriorityMask);
    const uint32_t z = X4(l->Depths[0]);
    const uint32_t zmore = l->Depths[1] - l->Depths[0];
-   const uint32_t outside = l->Repeat ? 0xfffc0000u : 0;
    uint32_t offset = Line * GFX.PPL + Left;
    uint16_t* sp = (uint16_t*) GFX.S + offset;
-   uint32_t n = Right - Left;
-   uint32_t x = Left;
+   int32_t n = Right - Left;
    uint8_t* dp;
    TileMath m;
 
    dp = GetTileMath(kind, &m) + offset;
-   for (;; sp += 4, dp += 4, x += 4)
+   if (kind == TILE_PLAIN && !priority)
+   {
+      const uint32_t z1 = z + 0x7f7f7f7fu;
+
+      for (; n >= 8; n -= 8, p += 8, sp += 8, dp += 8)
+      {
+         uint32_t p0 = LOADU(p);
+         uint32_t p1 = LOADU(p + 4);
+         uint32_t d0 = LOADU(dp);
+         uint32_t d1 = LOADU(dp + 4);
+         uint32_t v0 = OPAQUE4(p0) & (z1 - d0);
+         uint32_t v1 = OPAQUE4(p1) & (z1 - d1);
+
+         if ((v0 & v1 & HIGHS) == HIGHS)
+         {
+            STOREU(dp, z);
+            STOREU(dp + 4, z);
+            DrawAll8(true, p0, p1, sp, pal);
+            continue;
+         }
+         v0 &= HIGHS;
+         v1 &= HIGHS;
+         if (v0)
+            DrawSome4(kind, true, p0, v0, d0, sp, dp, pal, z, &m);
+         if (v1)
+            DrawSome4(kind, true, p1, v1, d1, sp + 4, dp + 4, pal, z, &m);
+      }
+   }
+   for (; n > 0; n -= 4, p += 4, sp += 4, dp += 4)
    {
       uint32_t d = LOADU(dp);
-      uint32_t p, v, z2;
-      uint32_t X1 = X + DX, Y1 = Y + DY;
-      uint32_t X2 = X1 + DX, Y2 = Y1 + DY;
-      uint32_t X3 = X2 + DX, Y3 = Y2 + DY;
+      uint32_t p4 = LOADU(p);
+      uint32_t z2 = z;
+      uint32_t v;
 
-      if (TILE_LIKELY(!((X | Y | X3 | Y3) & outside)))
-      {
-         p = Mode7Pixel(vram, X, Y);
-         p |= Mode7Pixel(vram, X1, Y1) << 8;
-         p |= Mode7Pixel(vram, X2, Y2) << 16;
-         p |= Mode7Pixel(vram, X3, Y3) << 24;
-      }
-      else if (l->Repeat == 3)
-      {
-         /* tile 0 is all around the map */
-         const uint8_t* tile = vram + 1 + l->OutsideLine * 16;
-         int32_t at = l->OutsideX + (l->OutsideStep < 0 ? -(int32_t) (x - Left) : (int32_t) (x - Left));
-         p = MODE7_OUTSIDE(X, Y) ? tile[(at & 7) * 2] : Mode7Pixel(vram, X, Y);
-         at += l->OutsideStep;
-         p |= (MODE7_OUTSIDE(X1, Y1) ? tile[(at & 7) * 2] : Mode7Pixel(vram, X1, Y1)) << 8;
-         at += l->OutsideStep;
-         p |= (MODE7_OUTSIDE(X2, Y2) ? tile[(at & 7) * 2] : Mode7Pixel(vram, X2, Y2)) << 16;
-         at += l->OutsideStep;
-         p |= (MODE7_OUTSIDE(X3, Y3) ? tile[(at & 7) * 2] : Mode7Pixel(vram, X3, Y3)) << 24;
-      }
-      else
-      {
-         p = MODE7_OUTSIDE(X, Y) ? 0 : Mode7Pixel(vram, X, Y);
-         p |= (MODE7_OUTSIDE(X1, Y1) ? 0 : Mode7Pixel(vram, X1, Y1)) << 8;
-         p |= (MODE7_OUTSIDE(X2, Y2) ? 0 : Mode7Pixel(vram, X2, Y2)) << 16;
-         p |= (MODE7_OUTSIDE(X3, Y3) ? 0 : Mode7Pixel(vram, X3, Y3)) << 24;
-      }
-      X = X3 + DX;
-      Y = Y3 + DY;
-
-      z2 = z;
       if (priority)
       {
-         z2 += ((p & priority) >> 7) * zmore;
-         p &= ~priority;
+         z2 += ((p4 & priority) >> 7) * zmore;
+         p4 &= ~priority;
       }
-      v = OPAQUE4(p) & (z2 + 0x7f7f7f7fu - d) & HIGHS;
-      if (n <= 4)
-      {
-         if (n < 4)
-            v &= TailMask[n];
-         if (v)
-            DrawSome4(kind, true, p, v, d, sp, dp, pal, z2, &m);
-         return;
-      }
-      n -= 4;
+      v = OPAQUE4(p4) & (z2 + 0x7f7f7f7fu - d) & HIGHS;
+      if (n < 4)
+         v &= TailMask[n];
       if (v)
-         DrawSome4(kind, true, p, v, d, sp, dp, pal, z2, &m);
+         DrawSome4(kind, true, p4, v, d, sp, dp, pal, z2, &m);
    }
 }
 
@@ -837,6 +1080,8 @@ TILE_FUNCTIONS(FixedSub1_2, TILE_FSUB1_2)
 
 void DrawMode7Line16(int Math, const Mode7Line* l, uint32_t Line, uint32_t Left, uint32_t Right)
 {
+   if (!GetMode7Row(l, Mode7Row + 8, Right - Left))
+      return;
    switch (Math)
    {
    case 0:               DrawMode7Line(TILE_PLAIN, l, Line, Left, Right); break;
@@ -845,6 +1090,121 @@ void DrawMode7Line16(int Math, const Mode7Line* l, uint32_t Line, uint32_t Left,
    case BACKDROP_SUB:    DrawMode7Line(TILE_SUB, l, Line, Left, Right); break;
    case BACKDROP_SUB1_2: DrawMode7Line(TILE_SUB1_2, l, Line, Left, Right); break;
    }
+}
+
+/* Whole lines, straight to the picture. What was there does not matter: 16
+ * pixels are a line of the data cache. */
+TILE_NOINLINE void Mode7TurnedColours(uint16_t* sp, const uint16_t* pal, uint32_t X, uint32_t Y, uint32_t DX, uint32_t DY)
+{
+   uint32_t n;
+
+   for (n = SNES_WIDTH / 16; n != 0; n--, sp += 16, X += 16 * DX, Y += 16 * DY)
+   {
+      NEW_LINE(sp);
+      Mode7Turned(NULL, sp, pal, X, Y, DX, DY, 16);
+   }
+}
+
+TILE_NOINLINE void Mode7StraightColours(uint16_t* sp, const uint16_t* pal, uint32_t X, uint32_t Y, uint32_t DX)
+{
+   uint32_t n;
+
+   for (n = SNES_WIDTH / 16; n != 0; n--, sp += 16, X += 16 * DX)
+   {
+      NEW_LINE(sp);
+      Mode7Straight(NULL, sp, pal, X, Y, DX, 16);
+   }
+}
+
+/* the pixels of the row buffer from Left to Right - 1, colour 0 as well */
+TILE_INLINE void Mode7PartColours(uint16_t* sp, const uint8_t* p, const uint16_t* pal, uint32_t Left, uint32_t Right)
+{
+   for (; Left < Right && (Left & 3); Left++)
+      sp[Left] = pal[p[Left]];
+   for (; Left + 4 <= Right; Left += 4)
+   {
+      uint32_t pix = LOADU(p + Left);
+      sp[Left] = pal[pix & 0xff];
+      sp[Left + 1] = pal[(pix >> 8) & 0xff];
+      sp[Left + 2] = pal[(pix >> 16) & 0xff];
+      sp[Left + 3] = pal[pix >> 24];
+      STAY_A_LOOP();
+   }
+   for (; Left < Right; Left++)
+      sp[Left] = pal[p[Left]];
+}
+
+/* A line that covers all that is there, with the backdrop where it has no
+ * pixels: colour 0 has to be the backdrop's. With MathColours it has these
+ * where the window pClip->...[5] lets colour math happen. */
+void DrawMode7WholeLine16(const Mode7Line* l, uint32_t Line, const uint16_t* MathColours, const ClipData* pClip)
+{
+   const uint16_t* pal = l->Colours;
+   uint16_t* sp = (uint16_t*) GFX.S + Line * GFX.PPL;
+   uint8_t* p = Mode7Row + 8;
+   uint32_t Parts = 0;
+   uint32_t x, c;
+
+   if (MathColours)
+   {
+      uint32_t First = SNES_WIDTH;
+      uint32_t Done = 0;
+
+      Parts = pClip->Count [5];
+      for (c = 0; c < Parts; c++)
+      {
+         if (pClip->Right [c][5] > pClip->Left [c][5] && pClip->Left [c][5] < First)
+            First = pClip->Left [c][5];
+         if (pClip->Left [c][5] <= Done && pClip->Right [c][5] > Done)
+            Done = pClip->Right [c][5];
+      }
+      if (!Parts || Done >= SNES_WIDTH)
+      {
+         pal = MathColours;            /* everywhere */
+         Parts = 0;
+      }
+      else if (First == SNES_WIDTH)
+         Parts = 0;                    /* nowhere */
+   }
+
+   if (!Parts && !MODE7_ANY_OUTSIDE(l, SNES_WIDTH))
+   {
+      if (l->DY)
+      {
+         Mode7TurnedColours(sp, pal, l->X, l->Y, l->DX, l->DY);
+         return;
+      }
+      if (l->DX != 0x100)
+      {
+         Mode7StraightColours(sp, pal, l->X, l->Y, l->DX);
+         return;
+      }
+   }
+   if (GetMode7Row(l, p, SNES_WIDTH))
+      for (x = 0; x < SNES_WIDTH; x += 16)
+      {
+         NEW_LINE(sp + x);
+         DrawAll8(true, LOADU(p + x), LOADU(p + x + 4), sp + x, pal);
+         DrawAll8(true, LOADU(p + x + 8), LOADU(p + x + 12), sp + x + 8, pal);
+      }
+   else
+      FillBackdrop16((uint8_t*) GFX.S, BACKDROP_FILL, Line, Line, 0, SNES_WIDTH, pal[0]);
+   for (c = 0; c < Parts; c++)
+      Mode7PartColours(sp, p, MathColours, pClip->Left [c][5], pClip->Right [c][5]);
+}
+
+/* A palette with the fixed colour (twice in Fixed) added to all colours, or
+ * subtracted from them */
+void AddFixedColour16(uint16_t* To, const uint16_t* From, uint32_t Fixed, bool Subtract)
+{
+   uint32_t n;
+
+   if (Subtract)
+      for (n = 0; n < 256; n += 2)
+         STOREU(To + n, SUB2(LOADU(From + n), Fixed));
+   else
+      for (n = 0; n < 256; n += 2)
+         STOREU(To + n, ADD2(LOADU(From + n), Fixed));
 }
 
 /* The backdrop. What is behind it counts as for tiles: see enum Backdrop in

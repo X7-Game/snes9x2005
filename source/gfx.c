@@ -696,6 +696,7 @@ static void SetOBJShapes(void)
 
    memset(Change, 0, sizeof(Change));
    memset(GFX.OBJGroups, 0, sizeof(GFX.OBJGroups));
+   GFX.OBJBehind = 0;
    for (i = 0; i < 128; i++)
    {
       const uint32_t S = (First + i) & 0x7f;
@@ -745,7 +746,11 @@ static void SetOBJShapes(void)
       if (X == 256)
          continue;    /* it counts, but there is nothing to see */
       for (Group = Y >> 3; Group <= (End - 1) >> 3; Group++)
+      {
          GFX.OBJGroups [Group & 31][i >> 5] |= 0x80000000u >> (i & 31);
+         if (o->Priority == 0)
+            GFX.OBJBehind |= 1u << (Group & 31);
+      }
    }
 
    GFX.OBJCount = n;
@@ -2322,6 +2327,26 @@ static void DrawBackgroundMode5(uint32_t bg, uint8_t Z1, uint8_t Z2)
    GFX.PPL = IPPU.DoubleHeightPixels ? GFX.PPLx2 : (GFX.PPLx2 >> 1);
 }
 
+#ifdef TILE_ROWS
+/* Mode 7 is drawn from copies of video memory (CopyMode7). These say whether
+ * they are up to date, and whether the flags for 256-colour tiles have that of
+ * the copies in them, which nothing else that uses the flags knows. */
+static bool Mode7Ready;
+static bool Mode7Copied;
+
+static void ForgetMode7(void)
+{
+   uint8_t* const Copied = IPPU.TileCached [TILE_8BIT];
+   uint32_t n;
+
+   for (n = 0; n < 512; n++)
+      if (Copied [n] == MODE7_COPIED)
+         Copied [n] = 0;
+   Mode7Copied = false;
+   Mode7Ready = false;
+}
+#endif
+
 static void DrawBackground(uint32_t BGMode, uint32_t bg, uint8_t Z1, uint8_t Z2)
 {
    uint32_t Tile;
@@ -2336,6 +2361,10 @@ static void DrawBackground(uint32_t BGMode, uint32_t bg, uint8_t Z1, uint8_t Z2)
 
    BG.TileSize = BGSizes [PPU.BG[bg].BGSize];
    BG.BitShift = BitShifts[BGMode][bg];
+#ifdef TILE_ROWS
+   if (BG.BitShift == 8 && Mode7Copied)
+      ForgetMode7();
+#endif
    BG.TileShift = TileShifts[BGMode][bg];
    BG.TileAddress = PPU.BG[bg].NameBase << 1;
    BG.NameSelect = 0;
@@ -2769,49 +2798,68 @@ static void DrawBGMode7Background(uint8_t* Screen, int32_t bg)
 /* the low 13 bits of a mode 7 scroll or centre register, which has a sign */
 #define MODE7_SIGNED(v) ((int32_t) ((uint32_t) (v) << M7) >> M7)
 
-static void DrawMode7Background(int32_t bg, int Math)
+/* Mode 7: what is the same for all lines */
+static void SetMode7(Mode7Line* m)
 {
-   const uint32_t Screen = GFX.pCurrentClip - IPPU.Clip;
-   const bool RowWindows = HiddenLayers [Screen] >> bg & 1;
-   const ClipData* pClip = GFX.pCurrentClip;
-   const SLineMatrixData* l = &LineMatrixData [GFX.StartY];
-   uint32_t ColourStep = GFX.ColourStep;
-   Mode7Line m;
-   uint32_t Line;
-
-   m.Colours = GFX.Colours;
+   if (!Mode7Ready)
+   {
+      CopyMode7();
+      Mode7Ready = Mode7Copied = true;
+   }
+   m->Colours = GFX.Colours;
    if (GFX.r2130 & 1)
    {
       if (IPPU.DirectColourMapsNeedRebuild)
          S9xBuildDirectColourMaps();
-      m.Colours = DirectColourMaps [0];
-      ColourStep = 0;
+      m->Colours = DirectColourMaps [0];
    }
-   m.PriorityMask = GFX.Mode7PriorityMask;
-   m.Depths [0] = Mode7Depths [0];
-   m.Depths [1] = Mode7Depths [1];
-   m.Repeat = PPU.Mode7Repeat;
-   m.OutsideStep = PPU.Mode7HFlip ? -1 : 1;
+   m->PriorityMask = GFX.Mode7PriorityMask;
+   m->Depths [0] = Mode7Depths [0];
+   m->Depths [1] = Mode7Depths [1];
+   m->Repeat = PPU.Mode7Repeat;
+   m->OutsideStep = PPU.Mode7HFlip ? -1 : 1;
+}
 
-   for (Line = GFX.StartY; Line <= GFX.EndY; Line++, l++, m.Colours += ColourStep)
+/* and what is different: line Line, from column Left to Right - 1 */
+static INLINE void SetMode7Line(Mode7Line* m, uint32_t Line, int32_t Left, int32_t Right)
+{
+   const SLineMatrixData* const l = &LineMatrixData [Line];
+   const int32_t HOffset = MODE7_SIGNED(LineData [Line].BG[0].HOffset);
+   const int32_t VOffset = MODE7_SIGNED(LineData [Line].BG[0].VOffset);
+   const int32_t CentreX = MODE7_SIGNED(l->CentreX);
+   const int32_t CentreY = MODE7_SIGNED(l->CentreY);
+   const int32_t x = PPU.Mode7HFlip ? Right - 1 : Left;
+   const int32_t xx = x + CLIP_10_BIT_SIGNED(HOffset - CentreX);
+   const int32_t yy = (PPU.Mode7VFlip ? 255 - (int32_t) Line : (int32_t) Line) + CLIP_10_BIT_SIGNED(VOffset - CentreY);
+
+   m->DX = (uint32_t) (l->MatrixA * m->OutsideStep);
+   m->DY = (uint32_t) (l->MatrixC * m->OutsideStep);
+   m->OutsideLine = (yy + CentreY) & 7;
+   m->X = (uint32_t) (l->MatrixA * xx + l->MatrixB * yy + CentreX * 256);
+   m->Y = (uint32_t) (l->MatrixC * xx + l->MatrixD * yy + CentreY * 256);
+   m->OutsideX = x + HOffset;
+}
+
+static void DrawMode7Background(int32_t bg, int Math)
+{
+   const uint32_t Screen = GFX.pCurrentClip - IPPU.Clip;
+   const bool RowWindows = HiddenLayers [Screen] >> bg & 1;
+   const uint32_t ColourStep = (GFX.r2130 & 1) ? 0 : GFX.ColourStep;
+   const ClipData* pClip = GFX.pCurrentClip;
+   Mode7Line m;
+   uint32_t Line;
+
+   SetMode7(&m);
+   for (Line = GFX.StartY; Line <= GFX.EndY; Line++, m.Colours += ColourStep)
    {
-      int32_t HOffset = MODE7_SIGNED(LineData [Line].BG[0].HOffset);
-      int32_t VOffset = MODE7_SIGNED(LineData [Line].BG[0].VOffset);
-      int32_t CentreX = MODE7_SIGNED(l->CentreX);
-      int32_t CentreY = MODE7_SIGNED(l->CentreY);
-      int32_t yy = (PPU.Mode7VFlip ? 255 - (int32_t) Line : (int32_t) Line) + CLIP_10_BIT_SIGNED(VOffset - CentreY);
       uint32_t clip = 0;
 
-      m.DX = (uint32_t) (l->MatrixA * m.OutsideStep);
-      m.DY = (uint32_t) (l->MatrixC * m.OutsideStep);
-      m.OutsideLine = (yy + CentreY) & 7;
       if (RowWindows)
          pClip = ROW_CLIP(Line) + Screen;
       do
       {
          int32_t Left = 0;
          int32_t Right = SNES_WIDTH;
-         int32_t x, xx;
 
          if (pClip->Count [bg])
          {
@@ -2820,11 +2868,7 @@ static void DrawMode7Background(int32_t bg, int Math)
             if (Right <= Left)
                continue;
          }
-         x = PPU.Mode7HFlip ? Right - 1 : Left;
-         xx = x + CLIP_10_BIT_SIGNED(HOffset - CentreX);
-         m.X = (uint32_t) (l->MatrixA * xx + l->MatrixB * yy + CentreX * 256);
-         m.Y = (uint32_t) (l->MatrixC * xx + l->MatrixD * yy + CentreY * 256);
-         m.OutsideX = x + HOffset;
+         SetMode7Line(&m, Line, Left, Right);
          DrawMode7Line16(Math, &m, Line, Left, Right);
       } while (++clip < pClip->Count [bg]);
    }
@@ -4228,10 +4272,106 @@ static INLINE void FillDepths(uint8_t* Depths, uint32_t Value, uint32_t Count)
 #define BACK_COLOUR(y) (GFX.LineBackColour [(y) >> GFX.TwoRows])
 
 /* One band without colour math */
+/* If the background of mode 7 has no window (a colour window that clips the main
+ * screen counts as one), and none of the sprites here is behind it, it covers
+ * all of the band: what is there already does not matter, and where it has no
+ * pixels its colour 0 is that of the backdrop. */
+static bool Mode7CoversBand(void)
+{
+   uint32_t y;
+
+   if (PPU.BGMode != 7 || PPU.ForcedBlanking || !ON_MAIN(0) || ((Memory.FillRAM [0x2133] & 0x40) && ON_MAIN(1))
+       || (GFX.r2130 & 1) || IPPU.Clip [0].Count [0])
+      return false;
+   if (ON_MAIN(4) && ((GFX.OBJBehind >> (GFX.StartY >> 3) | GFX.OBJBehind >> (GFX.EndY >> 3)) & 1))
+      return false;
+   for (y = GFX.StartY; y <= GFX.EndY; y++)
+      if (GFX.Colours [(y - GFX.StartY) * GFX.ColourStep] != BACK_COLOUR(y))
+         return false;
+   return true;
+}
+
+/* The depths of a row before anything is drawn: that of the sub-screen is 1
+ * where the fixed colour is behind what will be drawn, and 0 where nothing is. */
+static void ClearDepths(uint32_t y)
+{
+   const uint32_t Width = SNES_WIDTH << GFX.HiRes;
+   const ClipData* const pClip = ROW_CLIP(y) + 1;
+   uint8_t* const SubDepth = GFX.SubZBuffer + y * GFX.ZPitch;
+   uint32_t c;
+
+   FillDepths(GFX.ZBuffer + y * GFX.ZPitch, 0, Width);
+   FillDepths(SubDepth, pClip->Count [5] ? 0 : 0x01010101, Width);
+   for (c = 0; c < pClip->Count [5]; c++)
+      if (pClip->Right [c][5] > pClip->Left [c][5])
+         memset(SubDepth + (pClip->Left [c][5] << GFX.HiRes), 1, (pClip->Right [c][5] - pClip->Left [c][5]) << GFX.HiRes);
+}
+
+/* That background is drawn first then, and the sprites over it. With Math,
+ * nothing is on the sub-screen: then the colours with the fixed colour added to
+ * them are worked out once, and not for each pixel. (Mode 7 does not halve the
+ * result, and neither does the backdrop.) */
+static void DrawMode7Band(bool Math)
+{
+   static uint16_t MathColours [256];
+   const uint32_t* const a = GFX.OBJGroups [GFX.StartY >> 3];
+   const uint32_t* const b = GFX.OBJGroups [GFX.EndY >> 3];
+   const uint16_t* MathFrom = NULL;    /* what MathColours was made of */
+   uint32_t MathFixed = 0;
+   Mode7Line m;
+   uint32_t y;
+
+   GFX.S = GFX.Screen;
+   GFX.pCurrentClip = &IPPU.Clip [0];
+   GFX.Mode7Mask = 0xff;
+   GFX.Mode7PriorityMask = 0;
+   SetMode7(&m);
+
+   for (y = GFX.StartY; y <= GFX.EndY; y++, m.Colours += GFX.ColourStep)
+   {
+      const uint32_t Fixed = Math && (GFX.r2131 & 0x21) ? GFX.FixedColours [y & GFX.FixedColourMask] : 0;
+
+      SetMode7Line(&m, y, 0, SNES_WIDTH);
+      if (Fixed && (Fixed != MathFixed || m.Colours != MathFrom))
+      {
+         MathFixed = Fixed;
+         MathFrom = m.Colours;
+         AddFixedColour16(MathColours, MathFrom, Fixed, (GFX.r2131 & 0x80) != 0);
+         if (!(GFX.r2131 & 1))
+         {
+            uint16_t Back = MathColours [0];
+            memcpy(MathColours, MathFrom, sizeof(MathColours));
+            MathColours [0] = Back;
+         }
+         else if (!(GFX.r2131 & 0x20))
+            MathColours [0] = MathFrom [0];
+      }
+      DrawMode7WholeLine16(&m, y, Fixed ? MathColours : NULL, ROW_CLIP(y) + 1);
+   }
+
+   if (!ON_MAIN(4) || !(a [0] | a [1] | a [2] | a [3] | b [0] | b [1] | b [2] | b [3]))
+      return;
+   for (y = GFX.StartY; y <= GFX.EndY; y++)
+      if (Math)
+         ClearDepths(y);
+      else
+         FillDepths(GFX.ZBuffer + y * GFX.ZPitch, 0, SNES_WIDTH);
+   GFX.DB = GFX.ZBuffer;
+   HideLayer(4, true);
+   DrawOBJS(Math, Math ? MAIN_SCREEN_DEPTH : SUB_SCREEN_DEPTH);
+   HideLayer(4, false);
+}
+
 static void DrawBand(void)
 {
    const uint32_t Width = SNES_WIDTH << GFX.HiRes;
    uint32_t y;
+
+   if (Mode7CoversBand())
+   {
+      DrawMode7Band(false);
+      return;
+   }
 
    if (IPPU.Clip [0].Count [5])
       FillBackdrop16(GFX.Screen, BACKDROP_FILL, GFX.StartY, GFX.EndY, 0, Width, BLACK);
@@ -4321,20 +4461,16 @@ static void DrawBandWithMath(void)
    uint8_t* SubScreen = GFX.SubScreen;
    bool Copy = false;            /* any lines where the sub-screen is just seen */
    bool Last = false;            /* any where the backdrop has to wait */
-   uint32_t y, c, end;
+   uint32_t y, end;
 
-   /* The depth of the sub-screen is 1 where the fixed colour is behind what
-    * will be drawn, and 0 where nothing is. */
-   for (y = GFX.StartY; y <= GFX.EndY; y++)
+   if (!Sub && Mode7CoversBand())
    {
-      const ClipData* pClip = ROW_CLIP(y) + 1;
-      uint8_t* SubDepth = GFX.SubZBuffer + y * GFX.ZPitch;
-      FillDepths(GFX.ZBuffer + y * GFX.ZPitch, 0, Width);
-      FillDepths(SubDepth, pClip->Count [5] ? 0 : 0x01010101, Width);
-      for (c = 0; c < pClip->Count [5]; c++)
-         if (pClip->Right [c][5] > pClip->Left [c][5])
-            memset(SubDepth + (pClip->Left [c][5] << GFX.HiRes), 1, (pClip->Right [c][5] - pClip->Left [c][5]) << GFX.HiRes);
+      DrawMode7Band(true);
+      return;
    }
+
+   for (y = GFX.StartY; y <= GFX.EndY; y++)
+      ClearDepths(y);
 
    if (Sub)
    {
@@ -4515,6 +4651,7 @@ void S9xUpdateScreen(void)
 {
 #ifdef TILE_ROWS
    bool Bands;
+   Mode7Ready = false;
 #endif
 
    GFX.S = GFX.Screen;

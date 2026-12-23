@@ -124,6 +124,7 @@ typedef struct
    uint8_t     OBJList [128];
    uint32_t    OBJCount;
    uint32_t    OBJGroups [32][4];
+   uint32_t    OBJBehind;     /* those groups with sprites of the lowest priority */
    uint8_t     OBJFirst;
 
    /* How many lines there are from each one on which have no more sprites and
@@ -162,6 +163,7 @@ typedef struct
 #define H_FLIP 0x4000
 #define V_FLIP 0x8000
 #define BLANK_TILE 2
+#define MODE7_COPIED 3    /* in the flags for 256-colour tiles: see CopyMode7 */
 
 typedef struct
 {
@@ -347,6 +349,9 @@ typedef struct
 
 /* Math is one of BACKDROP_ADD to BACKDROP_SUB1_2, or 0 for none. */
 void DrawMode7Line16(int Math, const Mode7Line* l, uint32_t Line, uint32_t Left, uint32_t Right);
+void DrawMode7WholeLine16(const Mode7Line* l, uint32_t Line, const uint16_t* MathColours, const ClipData* pClip);
+void AddFixedColour16(uint16_t* To, const uint16_t* From, uint32_t Fixed, bool Subtract);
+void CopyMode7(void);
 
 /* The memory for a band in GFX.BandBuffer: the sub-screen, the depths of the
  * main screen, and those of the sub-screen. There is a gap in front of the
