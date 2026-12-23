@@ -9,6 +9,7 @@
 #include "ppu.h"
 #include "display.h"
 #include "gfx.h"
+#include "dma.h"
 
 static bool environment(unsigned cmd, void* data)
 {
@@ -78,6 +79,59 @@ void rt_write(uint16_t address, uint8_t byte)
    S9xSetPPU(byte, address);
    if (address == 0x2118 || address == 0x2119)
       mirror_vram();
+}
+
+void rt_cpu_write(uint16_t address, uint8_t byte)
+{
+   S9xSetCPU(byte, address);
+}
+
+/* New contents for the first 64 KB of the RAM */
+void rt_ram(const uint8_t* data)
+{
+   memcpy(Memory.RAM, data, 0x10000);
+}
+
+/* What H-DMA does at the start of a frame, and before every line */
+void rt_start_hdma(void)
+{
+   extern uint8_t* HDMABasePointers [8];
+
+   /* If a table is empty, what is in here from the last frame ends up in the
+    * registers. That is a pointer, so it's not the same in both cores. */
+   memset(HDMABasePointers, 0, sizeof(HDMABasePointers));
+   CPU.Cycles = 0;
+   S9xStartHDMA();
+}
+
+void rt_hdma(void)
+{
+   if (IPPU.HDMA)
+      IPPU.HDMA = S9xDoHDMA(IPPU.HDMA);
+   mirror_vram();
+}
+
+/* What else than the picture has to be the same after a frame: the registers
+ * and what they set, and the time that H-DMA took */
+const uint8_t* rt_state(size_t* size)
+{
+   static struct
+   {
+      SPPU    ppu;
+      SDMA    dma [8];
+      uint8_t registers [0x200];
+      uint8_t dma_registers [0x80];
+      int32_t cycles;
+   } state;
+
+   memcpy(&state.ppu, &PPU, sizeof(state.ppu));
+   state.ppu.RecomputeClipWindows = false;     /* windows can change without that */
+   memcpy(state.dma, DMA, sizeof(state.dma));
+   memcpy(state.registers, Memory.FillRAM + 0x2100, sizeof(state.registers));
+   memcpy(state.dma_registers, Memory.FillRAM + 0x4300, sizeof(state.dma_registers));
+   state.cycles = CPU.Cycles;
+   *size = sizeof(state);
+   return (const uint8_t*) &state;
 }
 
 uint8_t rt_read(uint16_t address)
