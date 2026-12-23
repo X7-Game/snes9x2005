@@ -4264,6 +4264,48 @@ static int BackdropKind(uint32_t Back)
    return IPPU.Clip [0].Count [5] ? 0 : BACKDROP_COPY;
 }
 
+/* If colour math changes anything in this band. In many games it's switched on
+ * and does nothing: the window keeps it out, or all that there is to add is
+ * black, as nothing is on the sub-screen in these rows, or it's for sprites and
+ * there are none. */
+static bool MathInBand(void)
+{
+   const bool AnySub = ANYTHING_ON_SUB;
+   uint32_t Main = GFX.HiRes ? 0x20 : PPU.BGMode == 7 ? 0x3f : 0x20 | (GFX.r212c & 0x1f);
+   uint32_t Sub = AnySub ? GFX.r212d & 0x1f : 0;
+   bool Changes;                 /* whatever the fixed colour is */
+   uint32_t y, c;
+
+   if ((Main | Sub) & 0x10)
+   {
+      const uint32_t* const a = GFX.OBJGroups [(GFX.StartY >> GFX.TwoRows) >> 3];
+      const uint32_t* const b = GFX.OBJGroups [(GFX.EndY >> GFX.TwoRows) >> 3];
+      if (!(a [0] | a [1] | a [2] | a [3] | b [0] | b [1] | b [2] | b [3]))
+      {
+         Main &= ~0x10;
+         Sub &= ~0x10;
+      }
+   }
+   /* what is on the sub-screen shows where a window clips the main screen */
+   if (!(GFX.r2131 & Main) && !(Sub && IPPU.Clip [0].Count [5]))
+      return false;
+
+   Changes = Sub || (!AnySub && (GFX.r2131 & 0x40));
+   for (y = GFX.StartY; y <= GFX.EndY; y++)
+   {
+      const ClipData* const pClip = ROW_CLIP(y) + 1;
+
+      if (!Changes && !GFX.FixedColours [y & GFX.FixedColourMask])
+         continue;
+      if (!pClip->Count [5])
+         return true;
+      for (c = 0; c < pClip->Count [5]; c++)
+         if (pClip->Right [c][5] > pClip->Left [c][5])
+            return true;
+   }
+   return false;
+}
+
 /* One band with colour math. The backdrop is the last thing on the main screen
  * that gets its colour math, but most games have it so that its colours are
  * known before: then it's drawn first, and doesn't have to look for the pixels
@@ -4280,12 +4322,6 @@ static void DrawBandWithMath(void)
    bool Copy = false;            /* any lines where the sub-screen is just seen */
    bool Last = false;            /* any where the backdrop has to wait */
    uint32_t y, c, end;
-
-   if (!Layers && !SUB_OR_ADD(5) && !(Window && Sub))
-   {
-      DrawBand();
-      return;
-   }
 
    /* The depth of the sub-screen is 1 where the fixed colour is behind what
     * will be drawn, and 0 where nothing is. */
@@ -4434,7 +4470,7 @@ static void UpdateInBands(void)
       GFX.Delta = (GFX.SubScreen - GFX.Screen) >> 1;
       GFX.DepthDelta = GFX.SubZBuffer - GFX.ZBuffer;
 
-      if (Math && !((GFX.r2130 & 0x30) == 0x10 && IPPU.Clip [1].Count [5] == 0))
+      if (Math && !((GFX.r2130 & 0x30) == 0x10 && IPPU.Clip [1].Count [5] == 0) && MathInBand())
          DrawBandWithMath();
       else
          DrawBand();
