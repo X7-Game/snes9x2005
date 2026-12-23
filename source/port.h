@@ -100,6 +100,13 @@ static INLINE int32_t _isqrt(int32_t val)
 #define STAY_A_LOOP() ((void) 0)
 #endif
 
+/* PREFETCH(p): what is at p will be read soon */
+#ifdef __GNUC__
+#define PREFETCH(p) __builtin_prefetch(p, 0, 1)
+#else
+#define PREFETCH(p) ((void) 0)
+#endif
+
 /* NEW_LINE(p): the 32 bytes at p, which begin on a line of the data cache, are
  * all about to be written, so there is no need to read them from memory first.
  * Filling a picture takes a third of the time then. The line has anything in

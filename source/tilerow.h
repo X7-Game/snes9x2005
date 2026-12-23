@@ -29,7 +29,6 @@
 #define TILE_NOINLINE static __attribute__((noinline))
 #define TILE_LIKELY(x) __builtin_expect(!!(x), 1)
 #define TILE_UNLIKELY(x) __builtin_expect(!!(x), 0)
-#define TILE_PREFETCH(p) __builtin_prefetch(p, 0, 1)
 typedef uint32_t __attribute__((may_alias)) tile_u32;
 typedef struct { uint32_t v; } __attribute__((packed, may_alias)) tile_u32u;
 #define LOADW(p)      (*(const tile_u32*)(p))
@@ -41,7 +40,6 @@ typedef struct { uint32_t v; } __attribute__((packed, may_alias)) tile_u32u;
 #define TILE_NOINLINE static
 #define TILE_LIKELY(x) (x)
 #define TILE_UNLIKELY(x) (x)
-#define TILE_PREFETCH(p)
 TILE_INLINE uint32_t LOADU(const void* p)
 {
    uint32_t v;
@@ -551,8 +549,8 @@ TILE_INLINE void DrawTileRow(const int kind, const bool Many, const uint32_t Pal
          uint32_t blank = ~0u;      /* the last one was, and often all others are the same */
 
          /* the next row of the tile map: two lines of the data cache */
-         TILE_PREFETCH(t + 32);
-         TILE_PREFETCH((const uint8_t*) ((uintptr_t) (t + 32) ^ 32));
+         PREFETCH(t + 32);
+         PREFETCH((const uint8_t*) ((uintptr_t) (t + 32) ^ 32));
 
          for (; t != end; t++, Column += 1 << 16)
          {
@@ -603,8 +601,8 @@ TILE_INLINE void DrawTileRow(const int kind, const bool Many, const uint32_t Pal
       z[0] = X4(Depths[0]);
       z[1] = X4(Depths[1]);
       n[0].Lines = n[1].Lines = n[-1].Lines;
-      TILE_PREFETCH(List[0].Lines);
-      TILE_PREFETCH(List[1].Lines);
+      PREFETCH(List[0].Lines);
+      PREFETCH(List[1].Lines);
 
       for (s = 0; s != SpanCount; s++)
       {
@@ -616,8 +614,8 @@ TILE_INLINE void DrawTileRow(const int kind, const bool Many, const uint32_t Pal
             const uint32_t x = (Tile >> 16) << 3;
             const uint32_t z2 = z[(Tile >> 13) & 1];
             const uint16_t* const pal = colours + (((Tile >> 10) & palmask) << palshift);
-            TILE_PREFETCH(t[2].Lines);
-            TILE_PREFETCH((const uint8_t*) ((uintptr_t) t[2].Lines ^ Half));
+            PREFETCH(t[2].Lines);
+            PREFETCH((const uint8_t*) ((uintptr_t) t[2].Lines ^ Half));
             if (TILE_UNLIKELY(Masked))
                (*DrawMasked)(Tile, t->Lines, sp + x, dp + x, LineCount, pal, z2, Mask, &m);
             else
@@ -641,13 +639,13 @@ TILE_INLINE void DrawOBJTiles(const int kind, const uint32_t PalStep, MaskedOBJR
 
    dp = GetTileMath(kind, &m);
    End[0].Lines = End[1].Lines = End[-1].Lines;
-   TILE_PREFETCH(t[0].Lines);
-   TILE_PREFETCH(t[1].Lines);
+   PREFETCH(t[0].Lines);
+   PREFETCH(t[1].Lines);
    do
    {
       const uint32_t Bits = t->Bits;
 
-      TILE_PREFETCH(t[2].Lines);
+      PREFETCH(t[2].Lines);
       if (TILE_UNLIKELY(Bits >> 24))
          (*DrawMasked)(t, sp, dp, z1, &m);
       else

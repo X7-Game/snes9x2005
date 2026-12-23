@@ -3675,6 +3675,39 @@ static void RenderScreen(uint8_t* Screen, bool sub, bool force_no_add, uint8_t D
    }
 }
 
+#ifdef __GNUC__
+typedef uint32_t __attribute__((may_alias)) wide_pixel;
+#else
+typedef uint32_t wide_pixel;
+#endif
+
+/* Makes two pixels of each of the 256 in a row, from the last one on. The row
+ * was drawn a while ago, and so was the next one, Next bytes further: it's
+ * fetched meanwhile. */
+static void WidenRow(uint16_t* Row, uint32_t Next)
+{
+   int32_t x;
+
+   for (x = 256 - 8; x >= 0; x -= 8)
+   {
+      const uint16_t* const p = Row + x;
+      wide_pixel* const q = (wide_pixel*) Row + x;
+      const uint32_t p7 = p [7], p6 = p [6], p5 = p [5], p4 = p [4], p3 = p [3], p2 = p [2], p1 = p [1], p0 = p [0];
+
+      if (x >= 128)
+         NEW_LINE(q);
+      PREFETCH((const uint8_t*) p + Next);
+      q [7] = p7 | p7 << 16;
+      q [6] = p6 | p6 << 16;
+      q [5] = p5 | p5 << 16;
+      q [4] = p4 | p4 << 16;
+      q [3] = p3 | p3 << 16;
+      q [2] = p2 | p2 << 16;
+      q [1] = p1 | p1 << 16;
+      q [0] = p0 | p0 << 16;
+   }
+}
+
 /* Makes the picture one of 512 columns, or of twice the rows, if the lines from
  * GFX.StartY on need that and those before didn't */
 static void EnlargePicture(void)
@@ -3695,13 +3728,7 @@ static void EnlargePicture(void)
           * the screen. Scale any existing lo-res pixels on screen */
          uint32_t y;
          for (y = 0; y < starty; y++)
-         {
-            int32_t x;
-            uint16_t* p = (uint16_t*) (GFX.Screen + y * GFX.Pitch2) + 255;
-            uint16_t* q = (uint16_t*) p + 255;
-            for (x = 255; x >= 0; x--, p--, q -= 2)
-               q[0] = q[1] = p[0];
-         }
+            WidenRow((uint16_t*) (GFX.Screen + y * GFX.Pitch2), y + 1 < starty ? GFX.Pitch2 : 0);
          IPPU.DoubleWidthPixels = true;
          IPPU.HalfWidthPixels = false;
       }
