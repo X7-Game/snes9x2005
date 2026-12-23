@@ -22,6 +22,7 @@
  */
 
 #include "snes9x.h"
+#include "sa1.h"
 #include "cpuloop.h"
 
 #ifdef CPU_LOOP
@@ -292,10 +293,22 @@ static INLINE bool in_shared_memory(const uint8_t* pointer)
 }
 
 /* sa1loop.c. A turn of the SA-1 is up to three instructions. */
+extern const SIdle* S9xSA1Asleep; /* the wait loop that it's in, or NULL */
 int32_t S9xSA1Turns(int32_t turns);
 void S9xSA1Watch(const SIdle* idle);
-bool S9xSA1Awake(void);
 void S9xSA1BlocksChanged(uint32_t first, uint32_t count);
+
+/* Does it need its turns? Not if it's stopped, or waits for an interrupt */
+static INLINE bool S9xSA1Awake(void)
+{
+   return SA1.Executing && !S9xSA1Asleep && (!SA1.WaitingForInterrupt || (SA1.Flags & IRQ_PENDING_FLAG));
+}
+
+/* Could it interrupt the main CPU, or change the code that it runs? */
+static INLINE bool S9xSA1Disturbs(void)
+{
+   return (Memory.FillRAM[0x2201] & 0xa0) || in_shared_memory(CPU.PC);
+}
 
 #endif /* CPU_LOOP */
 #endif

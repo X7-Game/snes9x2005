@@ -10,6 +10,7 @@
 #include "sdd1emu.h"
 #include "spc7110.h"
 #include "spc7110dec.h"
+#include "cpuidle.h"
 
 static uint8_t sdd1_decode_buffer[0x10000];
 
@@ -1048,6 +1049,39 @@ static bool next_hdma_entry(uint32_t d)
    }
    return HDMAMemPointers [d] != NULL;
 }
+
+#ifdef CPU_LOOP
+/* See cpuloop.h */
+bool S9xHDMAShares(void)
+{
+   uint32_t left = IPPU.HDMA;
+   uint32_t d;
+
+   if (CPU.V_Counter > PPU.ScreenHeight)
+      return false;
+   for (d = 0; left; left >>= 1, d++)
+   {
+      const SDMA* p = &DMA [d];
+
+      if (!(left & 1))
+         continue;
+      if (p->BAddress > 0xfb)
+         return true;
+      if (!p->LineCount || !HDMAMemPointers [d])
+      {
+         /* It reads its table, and the data that may be behind it */
+         const uint8_t* table = Memory.Map [(p->ABank << 4) + (p->Address >> MEMMAP_SHIFT)];
+
+         if (p->HDMAIndirectAddressing || table < (uint8_t*) MAP_LAST || in_shared_memory(table) ||
+             (p->Address & 0xfff) > 0xff0)
+            return true;
+      }
+      else if ((!p->Repeat || p->FirstLine) && in_shared_memory(HDMAMemPointers [d]))
+         return true;
+   }
+   return false;
+}
+#endif
 
 uint8_t S9xDoHDMA(uint8_t byte)
 {

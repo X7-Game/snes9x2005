@@ -42,8 +42,7 @@ typedef struct
    uint32_t     watched;    /* bytes that the main CPU's wait loop looks at ... */
    uintptr_t    watch;      /* ... from here */
    const SIdle* watching;
-   const SIdle* asleep;     /* the wait loop that the SA-1 is in, */
-   int32_t      phase;      /* where it fell asleep, */
+   int32_t      phase;      /* where in the wait loop it fell asleep, */
    uint32_t     steps;      /* and so many instructions ago */
    int32_t      windows;
    uint16_t     window[WINDOWS]; /* blocks of the map in the BW-RAM window */
@@ -52,6 +51,8 @@ typedef struct
 } SLoop;
 
 static SLoop loop;
+
+const SIdle* S9xSA1Asleep = NULL;
 
 /* While record_idle() runs, the old memory functions call S9xSA1LoopAccess() */
 bool S9xSA1LoopRecording = false;
@@ -104,19 +105,15 @@ void S9xSA1BlocksChanged(uint32_t first, uint32_t count)
 
 STATE_FUNCTIONS(SA1, SA1, 0, 0)
 
-/* Does it need its turns? Not if it's stopped, or waits for an interrupt */
-bool S9xSA1Awake()
-{
-   return SA1.Executing && !loop.asleep && (!SA1.WaitingForInterrupt || (SA1.Flags & IRQ_PENDING_FLAG));
-}
-
 /* See cpuloop.h */
 void S9xSA1Wake()
 {
-   if (loop.asleep)
+   const SIdle* idle = S9xSA1Asleep;
+
+   if (idle)
    {
-      wake_up(&loop.idles, loop.asleep, (loop.phase + loop.steps) % loop.asleep->count, loop.steps);
-      loop.asleep = NULL;
+      wake_up(&loop.idles, idle, (loop.phase + loop.steps) % idle->count, loop.steps);
+      S9xSA1Asleep = NULL;
    }
 }
 
@@ -473,6 +470,9 @@ stop:
 
 #pragma GCC diagnostic pop
 
+/* Instructions until S9xSA1Turns() looks for a wait loop again: whole turns */
+#define BATCH 192
+
 /* Do so many turns, or less if the main CPU sleeps, and one of them does
  * something that could wake it. Returns how many turns it did. */
 int32_t S9xSA1Turns(int32_t turns)
@@ -480,7 +480,7 @@ int32_t S9xSA1Turns(int32_t turns)
    SLoop*  F = &loop;
    int32_t rem = turns * 3;
 
-   if (F->asleep)
+   if (S9xSA1Asleep)
    {
       F->steps += rem;
       return turns;
@@ -505,7 +505,7 @@ int32_t S9xSA1Turns(int32_t turns)
          switch (look_up(&F->idles, &entry))
          {
          case IDLE_SLEEP:
-            F->asleep = entry->idle;
+            S9xSA1Asleep = entry->idle;
             F->phase = entry->step;
             F->steps = rem;
             return turns;
@@ -513,7 +513,7 @@ int32_t S9xSA1Turns(int32_t turns)
             rem = record_idle(F, rem, &good);
             if (good)
             {
-               F->asleep = F->idles.entry[IDLE_INDEX(SA1.PC)].idle;
+               S9xSA1Asleep = F->idles.entry[IDLE_INDEX(SA1.PC)].idle;
                F->idles.differs = false;
                F->phase = 0;
                F->steps = rem;
@@ -531,7 +531,15 @@ int32_t S9xSA1Turns(int32_t turns)
             }
             /* fall through */
          default:
-            rem = run_cpu(F, rem);
+            if (rem > BATCH + 2)
+            {
+               /* Look for a wait loop again soon */
+               int32_t some = BATCH + rem % 3;
+
+               rem += run_cpu(F, some) - some;
+            }
+            else
+               rem = run_cpu(F, rem);
          }
       }
       if (noticed(F))

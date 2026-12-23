@@ -49,12 +49,21 @@
 #define TWO   12
 #define SLOW  8
 
+/* What's in a block that isn't plain memory */
+enum
+{
+   OTHERS,
+   REGISTERS, /* the PPU's, and those from $2200 on */
+   SHARED,    /* memory that the SA-1 can write to, too, */
+   WINDOW     /* and a part of it that can be moved: Memory.BWRAM */
+};
+
 typedef struct
 {
    const uint8_t* read;  /* + address = the byte. NULL: not plain memory */
    uint8_t*       write;
    int16_t        speed; /* clocks for a byte */
-   bool           ppu;   /* the PPU's registers, and those from $2200 on */
+   uint8_t        kind;
    int32_t        ram;   /* -1 if reading it sets CPU.WaitAddress, or 0 */
 } SBlock;
 
@@ -74,6 +83,7 @@ typedef struct
    int32_t* log_end;
    int32_t* log_apu;    /* the first instruction in the log ... */
    int32_t* log_sa1;    /* ... the APU or the SA-1 has not caught up with */
+   int32_t  owed;       /* turns that the SA-1 has not had from before the log */
    const SIdle* sleeping; /* the log is not filled in, */
    int32_t  sleep_at;   /* but it has this loop's instructions from this one ... */
    int32_t  sleep_rem;  /* ... and this rem on */
@@ -106,7 +116,16 @@ void S9xCPUMapChanged(uint32_t first, uint32_t count)
       block->read = is_plain(Memory.Map[i]) ? (const uint8_t*) ((uintptr_t) Memory.Map[i] - bank) : NULL;
       block->write = is_plain(Memory.WriteMap[i]) ? (uint8_t*) ((uintptr_t) Memory.WriteMap[i] - bank) : NULL;
       block->speed = Memory.MemorySpeed[i];
-      block->ppu = Memory.Map[i] == (uint8_t*) MAP_PPU && Memory.WriteMap[i] == (uint8_t*) MAP_PPU;
+      block->kind = OTHERS;
+      if (Memory.Map[i] == Memory.WriteMap[i])
+      {
+         if (Memory.Map[i] == (uint8_t*) MAP_PPU)
+            block->kind = REGISTERS;
+         else if (Settings.SA1 && Memory.Map[i] == (uint8_t*) MAP_BWRAM)
+            block->kind = WINDOW;
+         else if (Settings.SA1 && in_shared_memory(Memory.Map[i]))
+            block->kind = SHARED;
+      }
       block->ram = Memory.BlockIsRAM[i] ? -1 : 0;
    }
 
@@ -172,8 +191,9 @@ static void run_apu(SLoop* F)
 /* Give the SA-1 its turns after the instructions in the log before "end" */
 static void run_sa1(SLoop* F, int32_t* end)
 {
-   int32_t turns = end - F->log_sa1;
+   int32_t turns = F->owed + (end - F->log_sa1);
 
+   F->owed = 0;
    F->log_sa1 = end;
    if (turns > 0 && SA1.Executing)
       S9xSA1Turns(turns);
@@ -183,7 +203,7 @@ static void run_sa1(SLoop* F, int32_t* end)
  * the main CPU, or change the code that it runs. Not while it sleeps. */
 static bool lockstep(void)
 {
-   return S9xSA1Awake() && ((Memory.FillRAM[0x2201] & 0xa0) || in_shared_memory(CPU.PC));
+   return S9xSA1Awake() && S9xSA1Disturbs();
 }
 
 /* An interrupt is pending, but nothing happens until the I flag is cleared */
@@ -228,7 +248,10 @@ static void before_instruction(SLoop* F)
       int32_t cycles = CPU.Cycles;
 
       if (F->has_sa1)
+      {
+         run_sa1(F, F->log_end);
          S9xSA1Wake(); /* the interrupt's writes to the stack */
+      }
       APU_EXECUTE();
       if (CPU.Flags & NMI_FLAG)
       {
@@ -286,11 +309,26 @@ static void before_instruction(SLoop* F)
    set_limit(F);
 }
 
+/* An event is no reason to run the SA-1, if nothing there depends on what it
+ * does. It gets its turns when the main CPU accesses the shared memory. */
+static void run_sa1_later(SLoop* F)
+{
+   if (CPU.Cycles >= CPU.NextEvent && CPU.WhichEvent == HBLANK_START_EVENT && IPPU.HDMA && S9xHDMAShares())
+      run_sa1(F, F->log_end);
+   else if (S9xSA1Asleep || !S9xSA1Disturbs())
+   {
+      F->owed += F->log_end - F->log_sa1;
+      F->log_sa1 = F->log_end;
+   }
+   else
+      run_sa1(F, F->log_end);
+}
+
 /* What comes after the last instruction in the log: the others' turns */
 static void after_instruction(SLoop* F)
 {
    if (F->has_sa1)
-      run_sa1(F, F->log_end);
+      run_sa1_later(F);
    run_apu(F);
    if (CPU.Cycles >= CPU.NextEvent)
    {
@@ -305,7 +343,7 @@ static void after_instruction(SLoop* F)
 
 /* The others catch up before an instruction accesses "address", if they could
  * see it or change what is there */
-static void catch_up(SLoop* F, uint32_t address)
+static void catch_up(SLoop* F, uint32_t address, bool stores)
 {
    uint32_t offset = address & 0xffff;
    bool     everything = offset - 0x4209 < 3; /* $420b: DMA */
@@ -316,8 +354,13 @@ static void catch_up(SLoop* F, uint32_t address)
    /* all but the PPU's and the CPU's own registers */
    if (F->has_sa1 && (everything || (address & 0x400000) || (offset - 0x2100 >= 0xfe && offset - 0x4200 >= 0x180)))
    {
-      run_sa1(F, F->log_end - 1);
-      S9xSA1Wake();
+      if (stores)
+      {
+         run_sa1(F, F->log_end - 1);
+         S9xSA1Wake();
+      }
+      else if (!S9xSA1Asleep)
+         run_sa1(F, F->log_end - 1);
    }
 }
 
@@ -333,7 +376,7 @@ static uint32_t __attribute__((noinline)) load(SLoop* F, uint32_t address, bool 
    uint32_t      offset = address & 0xffff;
    uint32_t      value;
 
-   if (block->ppu && offset < 0x21ff)
+   if (block->kind == REGISTERS && offset < 0x21ff)
    {
       /* None of these change when the loop has to stop */
       if (offset - 0x213f < 0x41)
@@ -357,7 +400,28 @@ static uint32_t __attribute__((noinline)) load(SLoop* F, uint32_t address, bool 
       return value;
    }
 
-   catch_up(F, address);
+   if (block->kind >= SHARED && (!wide || (offset & 0xfff) < 0xfff))
+   {
+      const uint8_t* pointer = Memory.BWRAM + (offset & 0x7fff) - 0x6000;
+
+      if (!S9xSA1Asleep)
+         run_sa1(F, F->log_end - 1);
+      if (block->kind == SHARED)
+      {
+         pointer = Memory.Map[address >> 12] + offset;
+         if (block->ram)
+            CPU.WaitAddress = CPU.PCAtOpcodeStart;
+      }
+      CPU.Cycles += block->speed << wide;
+      value = pointer[0];
+      if (wide)
+         value |= pointer[1] << 8;
+      if (S9xSA1Disturbs())
+         set_limit(F);
+      return value;
+   }
+
+   catch_up(F, address, false);
    OpenBus = F->bus;
    value = wide ? S9xGetWord(address) : S9xGetByte(address);
    F->bus = OpenBus;
@@ -365,12 +429,27 @@ static uint32_t __attribute__((noinline)) load(SLoop* F, uint32_t address, bool 
    return value;
 }
 
+/* Does this wait loop look at one of these bytes? */
+static bool is_watched(const SIdle* idle, const uint8_t* pointer, bool wide)
+{
+   int32_t i;
+
+   if ((uintptr_t) pointer - idle->watch >= idle->watched)
+      return false;
+   if (idle->in_ram)
+      return true;
+   for (i = 0; i < idle->polls; i++)
+      if ((uintptr_t) idle->poll[i] - (uintptr_t) pointer <= wide)
+         return true;
+   return false;
+}
+
 static void __attribute__((noinline)) store(SLoop* F, uint32_t address, uint32_t value, bool wide)
 {
    const SBlock* block = &F->map[address >> 12];
    uint32_t      offset = address & 0xffff;
 
-   if (block->ppu && offset < 0x21ff)
+   if (block->kind == REGISTERS && offset < 0x21ff)
    {
       if (offset - 0x213f < 0x41)
          run_apu(F);
@@ -382,7 +461,36 @@ static void __attribute__((noinline)) store(SLoop* F, uint32_t address, uint32_t
       return;
    }
 
-   catch_up(F, address);
+   if (block->kind >= SHARED && (!wide || (offset & 0xfff) < 0xfff))
+   {
+      uint8_t* pointer = Memory.BWRAM + (offset & 0x7fff) - 0x6000;
+
+      if (block->kind == SHARED)
+         pointer = Memory.Map[address >> 12] + offset;
+      if (!S9xSA1Asleep || is_watched(S9xSA1Asleep, pointer, wide))
+      {
+         run_sa1(F, F->log_end - 1);
+         S9xSA1Wake();
+      }
+      if (block->kind == WINDOW)
+         CPU.SRAMModified = true;
+      else if (pointer == SA1.WaitByteAddress1 || pointer == SA1.WaitByteAddress2)
+      {
+         /* One of the old speed hacks */
+         SA1.Executing = SA1.S9xOpcodes != NULL;
+         SA1.WaitCounter = 0;
+      }
+      CPU.WaitAddress = NULL;
+      CPU.Cycles += block->speed << wide;
+      pointer[0] = value;
+      if (wide)
+         pointer[1] = value >> 8;
+      if (S9xSA1Disturbs())
+         set_limit(F);
+      return;
+   }
+
+   catch_up(F, address, true);
    OpenBus = F->bus;
    if (wide)
       S9xSetWord(value, address);
@@ -398,7 +506,7 @@ static void __attribute__((noinline)) store(SLoop* F, uint32_t address, uint32_t
 /* Let the old function do an instruction. "address" is what it accesses. */
 static void run_old(SLoop* F, uint32_t address)
 {
-   catch_up(F, address);
+   catch_up(F, address, true);
    S9xFixCycles();
    CPU.PCAtOpcodeStart = CPU.PC;
    CPU.Cycles += CPU.MemSpeed;
@@ -1211,7 +1319,7 @@ static bool sleep_in(SLoop* F, SIdle* idle, int32_t at)
 
    for (;;)
    {
-      bool     sa1 = F->has_sa1 && S9xSA1Awake();
+      bool     sa1 = F->has_sa1 && S9xSA1Awake() && (idle->watched || S9xSA1Disturbs());
       uint32_t counter = CPU.WaitCounter < 2 ? CPU.WaitCounter : 2;
       SNap*    nap = &idle->nap;
 
@@ -1314,8 +1422,8 @@ static bool sleep_in(SLoop* F, SIdle* idle, int32_t at)
 
       steps += F->log_end - F->log;
       F->bus = idle->state[w.at].bus;
-      if (w.blocked && sa1)
-         run_sa1(F, w.lg); /* it may interrupt the next instruction */
+      if (sa1)
+         run_sa1(F, w.lg); /* it may end this loop */
       if (w.blocked || changed)
          break;
 
@@ -1338,6 +1446,8 @@ static bool sleep_in(SLoop* F, SIdle* idle, int32_t at)
    }
 
    run_apu(F); /* the log isn't good for anything else */
+   if (F->has_sa1)
+      run_sa1(F, F->log_end);
    F->sleeping = NULL;
    wake_up(&F->idles, idle, w.at, steps);
    CPU.MemSpeed = idle->state[w.at].speed;
@@ -1367,6 +1477,8 @@ static bool __attribute__((noinline)) go_on(SLoop* F)
       before_instruction(F);
       if (CPU.Flags && (!F->masked || *CPU.PC == 0xcb))
          return true;
+      if (F->owed && !S9xSA1Asleep)
+         run_sa1(F, F->log_end); /* a wait loop may look at what it does */
 
       switch (look_up(&F->idles, &entry))
       {
@@ -1864,6 +1976,7 @@ void S9xCPULoop()
    S9xFixCycles();
    if (loop.has_sa1)
    {
+      run_sa1(&loop, loop.log_end);
       S9xSA1Wake();
       S9xSA1FixCycles();
    }

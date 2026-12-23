@@ -24,6 +24,10 @@ void S9xSA1WindowChanged(void);
  * the memory that both CPUs can see: the SA-1 may be asleep in a wait loop */
 void S9xSA1Wake(void);
 
+/* dma.c: will HDMA read memory on this line that the SA-1 can write to, or
+ * write to the SA-1's registers? */
+bool S9xHDMAShares(void);
+
 /* While the loops find out what a wait loop does, the memory functions have
  * to tell them about each byte: "value" is -1 for a read */
 extern bool S9xCPULoopRecording;
