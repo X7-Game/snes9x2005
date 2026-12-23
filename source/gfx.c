@@ -894,7 +894,7 @@ static void DrawOBJS(bool OnMain, uint8_t D)
 
    GFX.Z1 = D + 2;
 
-   for (Y = GFX.StartY, Offset = Y * GFX.PPL; Y <= GFX.EndY; Y++, Offset += GFX.PPL)
+   for (Y = GFX.StartY >> GFX.TwoRows, Offset = GFX.StartY * GFX.PPL; Y <= GFX.EndY >> GFX.TwoRows; Y++, Offset += GFX.PPL << GFX.TwoRows)
    {
       int32_t I = 0;
       int32_t tiles = GFX.OBJLines[Y].Tiles;
@@ -1167,12 +1167,13 @@ typedef struct
    const uint16_t* Screens [4];
    const uint8_t*  Depths;      /* for tiles without and with priority */
 
-   /* 16x16 tiles only: the 8x8 tiles of one row, and where they are from */
+   /* 16 pixels wide tiles only: the 8x8 tiles of one row, and where they are
+    * from */
    const uint16_t* RowMap;
    uint32_t        RowColumn;
    uint32_t        RowCount;
    uint32_t        RowHalf;
-   uint16_t        Row [34];
+   uint16_t        Row [66];
 } TileMap;
 
 /* A TileSpan's Mask for the pixels from Start up to End - 1 */
@@ -1187,7 +1188,9 @@ static INLINE void SetTileMask(uint32_t* Mask, uint32_t Start, uint32_t End)
 }
 
 /* Splits a row of 16x16 tiles into 8x8 ones, Count of them from the 8-pixel
- * column Column of the map on. Half is 8 in the lower half of the tiles. */
+ * column Column of the map on. Half is 8 in the lower half of the tiles, and
+ * ONE_HIGH for those of 16x8 pixels. */
+#define ONE_HIGH 16
 static void SplitTileRow(TileMap* Map, const uint16_t* b1, const uint16_t* b2, uint32_t Column, uint32_t Count, uint32_t Half)
 {
    uint32_t i;
@@ -1204,19 +1207,22 @@ static void SplitTileRow(TileMap* Map, const uint16_t* b1, const uint16_t* b2, u
       uint32_t Tile = ((Column & 64) ? b2 : b1) [(Column >> 1) & 31];
       uint32_t Part = Tile;
       Part += ((Tile & H_FLIP) ? 1 : 0) ^ (Column & 1);
-      Part += ((Tile & V_FLIP) ? 8 - Half : Half) * 2;
+      if (Half != ONE_HIGH)
+         Part += ((Tile & V_FLIP) ? 8 - Half : Half) * 2;
       /* The number of the tile can overflow into the bits above it, but the
        * priority is always the one in the map. */
       Map->Row [i] = (uint16_t) ((Part & ~0x2000) | (Tile & 0x2000));
    }
 }
 
-/* Draws the background from column Left up to column Right - 1 of the screen,
- * on Lines lines from line Y on, all with the same offsets. */
+/* Draws the background from column Left up to column Right - 1 of the picture,
+ * on Lines rows from row Y on, all with the same offsets. In hi-res, all tiles
+ * are 16 pixels wide. */
 static void DrawTileMap(TileMap* Map, uint32_t VOffset, uint32_t HOffset, uint32_t Left, uint32_t Right, uint32_t Y, uint32_t Lines)
 {
    const bool Large = BG.TileSize == 16;
-   const uint32_t HPos = (HOffset + Left) & (Large ? 0x3ff : 0x1ff);
+   const bool Wide = Large || GFX.HiRes;
+   const uint32_t HPos = (HOffset + Left) & (Wide ? 0x3ff : 0x1ff);
    const uint32_t Start = HPos & 7;                /* in the first tile */
    const uint32_t End = Start + Right - Left;      /* from its left edge */
    const uint32_t Count = (End + 7) >> 3;
@@ -1238,15 +1244,15 @@ static void DrawTileMap(TileMap* Map, uint32_t VOffset, uint32_t HOffset, uint32
       if (LineCount > Lines)
          LineCount = Lines;
 
-      if (Large)
+      if (Wide)
       {
-         SplitTileRow(Map, b1, b2, Column, Count, MapLine & 8);
+         SplitTileRow(Map, b1, b2, Column, Count, Large ? MapLine & 8 : ONE_HIGH);
          b1 = b2 = Map->Row;
          Column = 0;
       }
 
-/* Where the tile in a column is. Split tiles are at most 34, all in b1. */
-#define TILE_AT(Column) (Large ? b1 + (Column) : (((Column) & 32) ? b2 : b1) + ((Column) & 31))
+/* Where the tile in a column is. Split tiles are at most 65, all in b1. */
+#define TILE_AT(Column) (Wide ? b1 + (Column) : (((Column) & 32) ? b2 : b1) + ((Column) & 31))
 
       if (Start || End < 8)
       {
@@ -1261,7 +1267,7 @@ static void DrawTileMap(TileMap* Map, uint32_t VOffset, uint32_t HOffset, uint32
          Middle--;
       while (Middle)
       {
-         uint32_t Run = Large ? Middle : 32 - (Column & 31);
+         uint32_t Run = Wide ? Middle : 32 - (Column & 31);
          if (Run > Middle)
             Run = Middle;
          s->Tiles = TILE_AT(Column);
@@ -1291,22 +1297,22 @@ static void DrawTileMap(TileMap* Map, uint32_t VOffset, uint32_t HOffset, uint32
 static INLINE uint32_t LinesWithSameOffsets(uint32_t bg, uint32_t Y)
 {
    uint32_t End = Y + 1;
-   while (End <= GFX.EndY && LineData [End].BG[bg].VOffset == LineData [Y].BG[bg].VOffset
+   while (End <= GFX.EndY >> GFX.TwoRows && LineData [End].BG[bg].VOffset == LineData [Y].BG[bg].VOffset
                           && LineData [End].BG[bg].HOffset == LineData [Y].BG[bg].HOffset)
       End++;
    return End - Y;
 }
 
-/* The parts of a line that a background is drawn on: Left and Right of
+/* The parts of a row that a background is drawn on: Left and Right of
  * window number Clip. False if there is nothing to draw in it. */
 static INLINE bool GetTileWindow(uint32_t bg, uint32_t Clip, uint32_t* Left, uint32_t* Right)
 {
    *Left = 0;
-   *Right = 256;
+   *Right = 256 << GFX.HiRes;
    if (GFX.pCurrentClip->Count [bg])
    {
-      *Left = GFX.pCurrentClip->Left [Clip][bg];
-      *Right = GFX.pCurrentClip->Right [Clip][bg];
+      *Left = GFX.pCurrentClip->Left [Clip][bg] << GFX.HiRes;
+      *Right = GFX.pCurrentClip->Right [Clip][bg] << GFX.HiRes;
    }
    return *Left < *Right;
 }
@@ -1318,10 +1324,11 @@ static void DrawBackgroundRows(TileMap* Map, uint32_t bg)
 
    for (Y = GFX.StartY; Y <= GFX.EndY; Y += Lines)
    {
-      Lines = LinesWithSameOffsets(bg, Y);
+      const uint32_t Line = Y >> GFX.TwoRows;
+      Lines = LinesWithSameOffsets(bg, Line) << GFX.TwoRows;
       for (Clip = 0; Clip < ClipCount; Clip++)
          if (GetTileWindow(bg, Clip, &Left, &Right))
-            DrawTileMap(Map, LineData [Y].BG[bg].VOffset, LineData [Y].BG[bg].HOffset, Left, Right, Y, Lines);
+            DrawTileMap(Map, LineData [Line].BG[bg].VOffset, LineData [Line].BG[bg].HOffset << GFX.HiRes, Left, Right, Y, Lines);
    }
 }
 
@@ -1955,6 +1962,14 @@ static void DrawBackground(uint32_t BGMode, uint32_t bg, uint8_t Z1, uint8_t Z2)
 
       case 5:
       case 6: /* XXX: is also offset per tile. */
+#ifdef TILE_ROWS
+         if (GFX.HiRes)
+         {
+            /* never with colour math, like DrawBackgroundMode5 */
+            SET_TILE_ROW_RENDERER(DrawTileRow16);
+            break;
+         }
+#endif
          DrawBackgroundMode5(bg, Z1, Z2);
          return;
    }
@@ -3006,29 +3021,19 @@ static void RenderScreen(uint8_t* Screen, bool sub, bool force_no_add, uint8_t D
    }
 }
 
-/* Draws lines GFX.StartY to GFX.EndY in any mode, all of them in one go. They
- * all have the same fixed colour, and the same colour 0. */
-static void UpdateWholeScreen(void)
+/* Makes the picture one of 512 columns, or of twice the rows, if the lines from
+ * GFX.StartY on need that and those before didn't */
+static void EnlargePicture(void)
 {
-   int32_t x2 = 1;
-   uint32_t starty, endy, black;
-
-   starty = GFX.StartY;
-   endy   = GFX.EndY;
+   uint32_t starty = GFX.StartY;
 
    if (PPU.BGMode == 5 || PPU.BGMode == 6 || IPPU.Interlace || IPPU.DoubleHeightPixels)
    {
       if (PPU.BGMode == 5 || PPU.BGMode == 6 || IPPU.Interlace)
-      {
          IPPU.RenderedScreenWidth = 512;
-         x2 = 2;
-      }
 
       if (IPPU.DoubleHeightPixels)
-      {
          starty = GFX.StartY * 2;
-         endy = GFX.EndY * 2 + 1;
-      }
 
       if ((PPU.BGMode == 5 || PPU.BGMode == 6) && !IPPU.DoubleWidthPixels)
       {
@@ -3052,8 +3057,6 @@ static void UpdateWholeScreen(void)
       {
          int32_t y;
 
-         starty                    = GFX.StartY * 2;
-         endy                      = GFX.EndY * 2 + 1;
          IPPU.RenderedScreenHeight = PPU.ScreenHeight << 1;
          IPPU.DoubleHeightPixels   = true;
          GFX.Pitch2                = GFX.RealPitch;
@@ -3073,8 +3076,16 @@ static void UpdateWholeScreen(void)
          }
       }
    }
+}
 
-   black = BLACK | (BLACK << 16);
+/* Draws lines GFX.StartY to GFX.EndY in any mode, all of them in one go. They
+ * all have the same fixed colour, and the same colour 0. */
+static void UpdateWholeScreen(void)
+{
+   const int32_t x2 = (PPU.BGMode == 5 || PPU.BGMode == 6 || IPPU.Interlace) ? 2 : 1;
+   const uint32_t starty = IPPU.DoubleHeightPixels ? GFX.StartY * 2 : GFX.StartY;
+   const uint32_t endy = IPPU.DoubleHeightPixels ? GFX.EndY * 2 + 1 : GFX.EndY;
+   const uint32_t black = BLACK | (BLACK << 16);
 
    if (!PPU.ForcedBlanking && ADD_OR_SUB_ON_ANYTHING && (GFX.r2130 & 0x30) != 0x30 && !((GFX.r2130 & 0x30) == 0x10 && IPPU.Clip[1].Count[5] == 0))
    {
@@ -3490,8 +3501,8 @@ static void UpdateWholeScreen(void)
 }
 
 #ifdef TILE_ROWS
-/* The backdrop on lines StartY to EndY, which all have the colour Back in it:
- * on all of a line, or where the colour window lets the main screen through.
+/* The backdrop on rows StartY to EndY, which all have the colour Back in it:
+ * on all of a row, or where the colour window lets the main screen through.
  * "Last" is if it comes after everything else. */
 static void DrawBackdropWindows(bool Last, int Kind, uint32_t StartY, uint32_t EndY, uint32_t Back)
 {
@@ -3500,8 +3511,8 @@ static void DrawBackdropWindows(bool Last, int Kind, uint32_t StartY, uint32_t E
 
    do
    {
-      uint32_t Left = pClip->Count [5] ? pClip->Left [c][5] : 0;
-      uint32_t Right = pClip->Count [5] ? pClip->Right [c][5] : SNES_WIDTH;
+      uint32_t Left = (pClip->Count [5] ? pClip->Left [c][5] : 0) << GFX.HiRes;
+      uint32_t Right = (pClip->Count [5] ? pClip->Right [c][5] : SNES_WIDTH) << GFX.HiRes;
 
       if (Last)
          DrawBackdrop16(Kind, StartY, EndY, Left, Right, Back);
@@ -3510,18 +3521,22 @@ static void DrawBackdropWindows(bool Last, int Kind, uint32_t StartY, uint32_t E
    } while (++c < pClip->Count [5]);
 }
 
+/* The colour of the backdrop on a row of the picture */
+#define BACK_COLOUR(y) (GFX.LineBackColour [(y) >> GFX.TwoRows])
+
 /* One band without colour math */
 static void DrawBand(void)
 {
+   const uint32_t Width = SNES_WIDTH << GFX.HiRes;
    uint32_t y;
 
    if (IPPU.Clip [0].Count [5])
-      FillBackdrop16(GFX.Screen, BACKDROP_FILL, GFX.StartY, GFX.EndY, 0, SNES_WIDTH, BLACK);
+      FillBackdrop16(GFX.Screen, BACKDROP_FILL, GFX.StartY, GFX.EndY, 0, Width, BLACK);
    for (y = GFX.StartY; y <= GFX.EndY; y++)
    {
-      DrawBackdropWindows(false, BACKDROP_FILL, y, y, PPU.ForcedBlanking ? BLACK : GFX.LineBackColour [y]);
+      DrawBackdropWindows(false, BACKDROP_FILL, y, y, PPU.ForcedBlanking ? BLACK : BACK_COLOUR(y));
       if (!PPU.ForcedBlanking)
-         memset(GFX.ZBuffer + y * GFX.ZPitch, 0, SNES_WIDTH);
+         memset(GFX.ZBuffer + y * GFX.ZPitch, 0, Width);
    }
 
    if (!PPU.ForcedBlanking)
@@ -3556,8 +3571,9 @@ static void DrawBandWithMath(void)
    const bool Window = IPPU.Clip [0].Count [5] != 0;
    const bool Sub = ANYTHING_ON_SUB;
    /* the main screen's layers with colour math. In mode 7, the second one goes
-    * by the first one's bit. */
-   const bool Layers = (GFX.r2131 & (PPU.BGMode == 7 ? 0x1f : GFX.r212c & 0x1f)) != 0;
+    * by the first one's bit. None have it in hi-res. */
+   const bool Layers = !GFX.HiRes && (GFX.r2131 & (PPU.BGMode == 7 ? 0x1f : GFX.r212c & 0x1f)) != 0;
+   const uint32_t Width = SNES_WIDTH << GFX.HiRes;
    uint8_t* SubScreen = GFX.SubScreen;
    bool Copy = false;            /* any lines where the sub-screen is just seen */
    bool Last = false;            /* any where the backdrop has to wait */
@@ -3574,11 +3590,11 @@ static void DrawBandWithMath(void)
    for (y = GFX.StartY; y <= GFX.EndY; y++)
    {
       uint8_t* SubDepth = GFX.SubZBuffer + y * GFX.ZPitch;
-      memset(GFX.ZBuffer + y * GFX.ZPitch, 0, SNES_WIDTH);
-      memset(SubDepth, pClip->Count [5] ? 0 : 1, SNES_WIDTH);
+      memset(GFX.ZBuffer + y * GFX.ZPitch, 0, Width);
+      memset(SubDepth, pClip->Count [5] ? 0 : 1, Width);
       for (c = 0; c < pClip->Count [5]; c++)
          if (pClip->Right [c][5] > pClip->Left [c][5])
-            memset(SubDepth + pClip->Left [c][5], 1, pClip->Right [c][5] - pClip->Left [c][5]);
+            memset(SubDepth + (pClip->Left [c][5] << GFX.HiRes), 1, (pClip->Right [c][5] - pClip->Left [c][5]) << GFX.HiRes);
    }
 
    if (Sub)
@@ -3586,7 +3602,7 @@ static void DrawBandWithMath(void)
       bool Only = !Layers;
 
       for (y = GFX.StartY; y <= GFX.EndY; y++)
-         if (BackdropKind(GFX.LineBackColour [y]) == BACKDROP_COPY)
+         if (BackdropKind(BACK_COLOUR(y)) == BACKDROP_COPY)
             Copy = true;
          else
             Only = false;
@@ -3596,7 +3612,7 @@ static void DrawBandWithMath(void)
           * it will be seen */
          if (Only)
             SubScreen = GFX.Screen;
-         FillBackdrop16(SubScreen, BACKDROP_COPY, GFX.StartY, GFX.EndY, 0, SNES_WIDTH, BLACK);
+         FillBackdrop16(SubScreen, BACKDROP_COPY, GFX.StartY, GFX.EndY, 0, Width, BLACK);
       }
       GFX.DB = GFX.SubZBuffer;
       RenderScreen(SubScreen, true, true, SUB_SCREEN_DEPTH);
@@ -3613,19 +3629,19 @@ static void DrawBandWithMath(void)
       GFX.FixedColours = &Black;
       GFX.FixedColourMask = 0;
       if (Sub)
-         DrawBackdrop16(BACKDROP_COPY, GFX.StartY, GFX.EndY, 0, SNES_WIDTH, BLACK);
+         DrawBackdrop16(BACKDROP_COPY, GFX.StartY, GFX.EndY, 0, Width, BLACK);
       else
-         FillBackdrop16(GFX.Screen, BACKDROP_FILL, GFX.StartY, GFX.EndY, 0, SNES_WIDTH, BLACK);
+         FillBackdrop16(GFX.Screen, BACKDROP_FILL, GFX.StartY, GFX.EndY, 0, Width, BLACK);
       GFX.FixedColours = FixedColours;
       GFX.FixedColourMask = FixedColourMask;
    }
 
    for (y = GFX.StartY; y <= GFX.EndY; y++)
    {
-      int Kind = BackdropKind(GFX.LineBackColour [y]);
+      int Kind = BackdropKind(BACK_COLOUR(y));
 
       if (Kind && (!Sub || Kind == BACKDROP_FILL))
-         DrawBackdropWindows(false, Kind, y, y, GFX.LineBackColour [y]);
+         DrawBackdropWindows(false, Kind, y, y, BACK_COLOUR(y));
       else if (Kind == BACKDROP_COPY && SubScreen != GFX.Screen)
          CopySubScreen16(y);
       else if (Kind && Kind != BACKDROP_COPY)
@@ -3635,21 +3651,22 @@ static void DrawBandWithMath(void)
    GFX.DB = GFX.ZBuffer;
    RenderScreen(GFX.Screen, false, false, MAIN_SCREEN_DEPTH);
 
-   /* lines with the same backdrop colour together */
+   /* rows with the same backdrop colour together */
    for (y = GFX.StartY; Last && y <= GFX.EndY; y = end + 1)
    {
-      const uint32_t Back = GFX.LineBackColour [y];
+      const uint32_t Back = BACK_COLOUR(y);
       int Kind = BackdropKind(Back);
 
-      for (end = y; end < GFX.EndY && GFX.LineBackColour [end + 1] == Back; end++)
+      for (end = y; end < GFX.EndY && BACK_COLOUR(end + 1) == Back; end++)
          ;
       if (Kind && Kind != BACKDROP_COPY)
          DrawBackdropWindows(true, Kind, y, end, Back);
    }
 }
 
-/* Draws lines GFX.StartY to GFX.EndY of a frame that is neither hi-res nor
- * interlaced.
+/* Draws lines GFX.StartY to GFX.EndY of a picture that is neither hi-res nor
+ * interlaced, or that is all of it in modes 5 and 6: 512 pixels wide, and with
+ * two rows for each line if it's interlaced.
  *
  * Every line is drawn in several passes: clear the depths, the sub-screen's
  * layers, the main screen's layers, the backdrop. With a whole frame pending,
@@ -3657,7 +3674,7 @@ static void DrawBandWithMath(void)
  * small data cache and no second-level cache (32 KB on the MIPS 74K this was
  * written for) has to get all of it from memory again for each of them.
  *
- * Drawing a few lines at a time, all of the passes for one band before the
+ * Drawing a few rows at a time, all of the passes for one band before the
  * next band, keeps a band in the cache from pass to pass. And as nobody looks
  * at the depths and the sub-screen once a band is done, all bands share one
  * small buffer for them, which is then always in the cache.
@@ -3665,30 +3682,46 @@ static void DrawBandWithMath(void)
  * The picture is the same: lines are drawn from the state as it is now,
  * however many there are at a time, which is what a game that writes to PPU
  * registers in the middle of a frame relies on. */
-static void UpdateLoResScreen(void)
+static void UpdateInBands(void)
 {
    const uint32_t StartY = GFX.StartY;
    const uint32_t EndY = GFX.EndY;
+   const uint32_t PPL = GFX.PPL;
    uint8_t* const SubScreen = GFX.SubScreen;
    uint8_t* const ZBuffer = GFX.ZBuffer;
    uint8_t* const SubZBuffer = GFX.SubZBuffer;
    const bool Math = !PPU.ForcedBlanking && ADD_OR_SUB_ON_ANYTHING && (GFX.r2130 & 0x30) != 0x30
                      && !((GFX.r2130 & 0x30) == 0x10 && IPPU.Clip [1].Count [5] == 0);
-   uint32_t y;
+   uint32_t RowColours [UPDATE_SCREEN_BAND];
+   uint32_t y, i, LastRow;
 
+   GFX.HiRes = PPU.BGMode == 5 || PPU.BGMode == 6;
+   GFX.TwoRows = GFX.HiRes && IPPU.Interlace;
+   GFX.PPL = GFX.RealPitch >> 1;
    GFX.FixedColours = GFX.LineFixedColour;
    GFX.FixedColourMask = ~0u;
+   LastRow = (EndY << GFX.TwoRows) | GFX.TwoRows;
 
-   for (y = StartY; y <= EndY; y += UPDATE_SCREEN_BAND)
+   for (y = StartY << GFX.TwoRows; y <= LastRow; y += UPDATE_SCREEN_BAND)
    {
+      /* from here on, these are rows */
       GFX.StartY = y;
-      GFX.EndY = EndY - y < UPDATE_SCREEN_BAND ? EndY : y + UPDATE_SCREEN_BAND - 1;
+      GFX.EndY = LastRow - y < UPDATE_SCREEN_BAND ? LastRow : y + UPDATE_SCREEN_BAND - 1;
 
-      /* Lines keep their numbers: line y is the first one in the buffer. The
-       * sub-screen's depths are in the unused half of the main screen's. */
+      if (GFX.TwoRows)
+      {
+         for (i = y; i <= GFX.EndY; i++)
+            RowColours [i % UPDATE_SCREEN_BAND] = GFX.LineFixedColour [i >> 1];
+         GFX.FixedColours = RowColours;
+         GFX.FixedColourMask = UPDATE_SCREEN_BAND - 1;
+      }
+
+      /* Rows keep their numbers: row y is the first one in the buffer. In
+       * lo-res, the sub-screen's depths are in the unused half of the main
+       * screen's. */
       GFX.SubScreen = GFX.BandBuffer - y * GFX.Pitch2;
-      GFX.ZBuffer = GFX.BandBuffer + BAND_SUBSCREEN_SIZE - y * GFX.ZPitch;
-      GFX.SubZBuffer = GFX.ZBuffer + SNES_WIDTH;
+      GFX.ZBuffer = GFX.BandBuffer + BAND_SUBSCREEN_SIZE + BAND_GAP - y * GFX.ZPitch;
+      GFX.SubZBuffer = GFX.ZBuffer + (GFX.HiRes ? BAND_DEPTH_SIZE : SNES_WIDTH);
       GFX.Delta = (GFX.SubScreen - GFX.Screen) >> 1;
       GFX.DepthDelta = GFX.SubZBuffer - GFX.ZBuffer;
 
@@ -3698,6 +3731,9 @@ static void UpdateLoResScreen(void)
          DrawBand();
    }
 
+   GFX.HiRes = 0;
+   GFX.TwoRows = 0;
+   GFX.PPL = PPL;
    GFX.StartY = StartY;
    GFX.EndY = EndY;
    GFX.SubScreen = SubScreen;
@@ -3715,9 +3751,26 @@ static bool NeedsOneColour(void)
    return PPU.Mosaic > 1 && (PPU.BGMosaic [0] || PPU.BGMosaic [1] || PPU.BGMosaic [2] || PPU.BGMosaic [3]);
 }
 
+#ifdef TILE_ROWS
+/* Lines that are not hi-res or interlaced in a picture that is, and mosaic in
+ * hi-res, are left to UpdateWholeScreen. */
+static bool CanDrawInBands(void)
+{
+   if (!GFX.BandBuffer)
+      return false;
+   if (PPU.BGMode == 5 || PPU.BGMode == 6)
+      return IPPU.DoubleHeightPixels == IPPU.Interlace && !NeedsOneColour();
+   return !IPPU.Interlace && !IPPU.DoubleHeightPixels && !IPPU.DoubleWidthPixels;
+}
+#endif
+
 /* Draws the lines from IPPU.PreviousLine up to IPPU.CurrentLine - 1. */
 void S9xUpdateScreen(void)
 {
+#ifdef TILE_ROWS
+   bool Bands;
+#endif
+
    GFX.S = GFX.Screen;
    GFX.r2131 = Memory.FillRAM [0x2131];
    GFX.r212c = Memory.FillRAM [0x212c];
@@ -3749,10 +3802,12 @@ void S9xUpdateScreen(void)
       GFX.r2130 |= 2;
    }
 
+   EnlargePicture();
+
 #ifdef TILE_ROWS
-   if (GFX.BandBuffer && PPU.BGMode != 5 && PPU.BGMode != 6 && !IPPU.Interlace
-       && !IPPU.DoubleHeightPixels && !IPPU.DoubleWidthPixels && !NeedsOneColour())
-      UpdateLoResScreen();
+   Bands = CanDrawInBands();
+   if (Bands && !NeedsOneColour())
+      UpdateInBands();
    else
 #endif
    {
@@ -3773,9 +3828,8 @@ void S9xUpdateScreen(void)
          GFX.FixedColour = GFX.LineFixedColour [y] & 0xffff;
          IPPU.ScreenColors [0] = GFX.LineBackColour [y];
 #ifdef TILE_ROWS
-         if (GFX.BandBuffer && PPU.BGMode != 5 && PPU.BGMode != 6 && !IPPU.Interlace
-             && !IPPU.DoubleHeightPixels && !IPPU.DoubleWidthPixels)
-            UpdateLoResScreen();
+         if (Bands)
+            UpdateInBands();
          else
 #endif
             UpdateWholeScreen();

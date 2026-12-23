@@ -30,7 +30,12 @@ typedef struct
    uint8_t*    SubScreen;
    uint8_t*    ZBuffer;
    uint8_t*    SubZBuffer;
-   uint8_t*    BandBuffer;    /* part of SubScreen_buffer, see UpdateLoResScreen */
+   uint8_t*    BandBuffer;    /* part of SubScreen_buffer, see UpdateInBands */
+
+   /* While UpdateInBands draws: 1 if there are 512 pixels in a row of the
+    * picture, and 1 if two rows make a line. Else both are 0. */
+   uint32_t    HiRes;
+   uint32_t    TwoRows;
 
    /* What the renderers of tilerow.h find the fixed colour in: the one for the
     * line that begins at ZBuffer [n * IMAGE_WIDTH] is
@@ -261,9 +266,10 @@ enum Backdrop
    BACKDROP_FILL
 };
 
+/* StartY to EndY and Row are rows of the picture, Left and Right pixels in it */
 void FillBackdrop16(uint8_t* Screen, int Kind, uint32_t StartY, uint32_t EndY, uint32_t Left, uint32_t Right, uint32_t Back);
 void DrawBackdrop16(int Kind, uint32_t StartY, uint32_t EndY, uint32_t Left, uint32_t Right, uint32_t Back);
-void CopySubScreen16(uint32_t Line);
+void CopySubScreen16(uint32_t Row);
 
 /* A line of the mode 7 background, see DrawMode7Line in tilerow.h */
 typedef struct
@@ -283,11 +289,16 @@ typedef struct
 /* Math is one of BACKDROP_ADD to BACKDROP_SUB1_2, or 0 for none. */
 void DrawMode7Line16(int Math, const Mode7Line* l, uint32_t Line, uint32_t Left, uint32_t Right);
 
-/* The lines that S9xUpdateScreen draws in one go, see there */
+/* The rows of the picture that S9xUpdateScreen draws in one go (a power of 2),
+ * see UpdateInBands */
 #ifndef UPDATE_SCREEN_BAND
 #define UPDATE_SCREEN_BAND 8
 #endif
-/* The memory for a band's sub-screen and depths, in GFX.BandBuffer */
+/* The memory for a band in GFX.BandBuffer: the sub-screen, the depths of the
+ * main screen, and those of the sub-screen. There is a gap in front of the
+ * depths, and one after them, which stay 0. */
 #define BAND_SUBSCREEN_SIZE (UPDATE_SCREEN_BAND * IMAGE_WIDTH * 2)
 #define BAND_DEPTH_SIZE     (UPDATE_SCREEN_BAND * IMAGE_WIDTH)
+#define BAND_GAP            32
+#define BAND_BUFFER_SIZE    (BAND_SUBSCREEN_SIZE + BAND_GAP + 2 * BAND_DEPTH_SIZE + BAND_GAP)
 #endif

@@ -352,6 +352,68 @@ TILE_INLINE void DrawOneTile(const int kind, uint32_t Tile, int32_t Offset, uint
                  ZTEST(GFX.Z1), X4(GFX.Z2), m0, m1, &m);
 }
 
+/* A tile of a sprite in hi-res: each pixel is two columns wide, and two rows
+ * high if two rows of the picture make a line. Sprites are drawn before the
+ * backgrounds, so what is in front of what is the same for all of these. */
+#define WIDE4(p) ((((p) & 0xff) | (((p) & 0xff00) << 8)) * 0x0101u)
+
+TILE_INLINE void DrawWideTile(const bool TwoRows, uint32_t Tile, int32_t Offset, uint32_t StartLine, uint32_t LineCount, uint32_t m0, uint32_t m1)
+{
+   TILE_PREAMBLE_VARS();
+   const uint8_t* bp;
+   uint16_t* sp = (uint16_t*) GFX.S + Offset;
+   uint8_t* dp = GFX.DB + Offset;
+   const uint32_t z1 = ZTEST(GFX.Z1);
+   const uint32_t z2 = X4(GFX.Z2);
+   const uint32_t next = GFX.RealPitch >> 1;
+   (void) l;
+   if (!LineCount)
+      return;
+   TILE_PREAMBLE_CODE();
+   bp = pCache + ((Tile & V_FLIP) ? 56 - StartLine : StartLine);
+
+   for (; LineCount; LineCount--, bp += (Tile & V_FLIP) ? -8 : 8, sp += GFX.PPL, dp += GFX.PPL)
+   {
+      uint32_t p0 = LOADW(bp), p1 = LOADW(bp + 4);
+
+      if (Tile & H_FLIP)
+      {
+         uint32_t p = SWAP4(p1);
+         p1 = SWAP4(p0);
+         p0 = p;
+      }
+      p0 &= m0;
+      p1 &= m1;
+      if (p0)
+      {
+         DrawLine8(TILE_PLAIN, WIDE4(p0), WIDE4(p0 >> 16), sp, dp, ScreenColors, z1, z2, NULL);
+         if (TwoRows)
+            DrawLine8(TILE_PLAIN, WIDE4(p0), WIDE4(p0 >> 16), sp + next, dp + next, ScreenColors, z1, z2, NULL);
+      }
+      if (p1)
+      {
+         DrawLine8(TILE_PLAIN, WIDE4(p1), WIDE4(p1 >> 16), sp + 8, dp + 8, ScreenColors, z1, z2, NULL);
+         if (TwoRows)
+            DrawLine8(TILE_PLAIN, WIDE4(p1), WIDE4(p1 >> 16), sp + 8 + next, dp + 8 + next, ScreenColors, z1, z2, NULL);
+      }
+   }
+}
+
+#define WIDE_TILE_FUNCTIONS(NAME, TWO_ROWS) \
+void DrawTile16##NAME(uint32_t Tile, int32_t Offset, uint32_t StartLine, uint32_t LineCount) \
+{ \
+   DrawWideTile(TWO_ROWS, Tile, Offset, StartLine, LineCount, ~0u, ~0u); \
+} \
+void DrawClippedTile16##NAME(uint32_t Tile, int32_t Offset, uint32_t StartPixel, uint32_t Width, uint32_t StartLine, uint32_t LineCount) \
+{ \
+   TILE_CLIP_PREAMBLE_VARS(); \
+   TILE_CLIP_PREAMBLE_CODE(); \
+   DrawWideTile(TWO_ROWS, Tile, Offset, StartLine, LineCount, d1, d2); \
+}
+
+WIDE_TILE_FUNCTIONS(x2, false)
+WIDE_TILE_FUNCTIONS(x2x2, true)
+
 /* Tiles side by side, from the pixel at Offset on: LineCount lines of each,
  * from line StartLine / 8. A tile's priority bit picks its depth from
  * Depths. */
@@ -590,20 +652,24 @@ void FillBackdrop16(uint8_t* Screen, int Kind, uint32_t StartY, uint32_t EndY, u
          FillPixels(p + Left, p + Right, fixed);
       for (c = 0; c < pClip->Count [5]; c++)
       {
-         uint32_t l = pClip->Left [c][5] > Left ? pClip->Left [c][5] : Left;
-         uint32_t r = pClip->Right [c][5] < Right ? pClip->Right [c][5] : Right;
+         uint32_t l = pClip->Left [c][5] << GFX.HiRes;
+         uint32_t r = pClip->Right [c][5] << GFX.HiRes;
+         if (l < Left)
+            l = Left;
+         if (r > Right)
+            r = Right;
          if (l < r)
             FillPixels(p + l, p + r, fixed);
       }
    }
 }
 
-/* The main screen's line is what's on the sub-screen, and nothing else yet */
-void CopySubScreen16(uint32_t Line)
+/* The main screen's row is what's on the sub-screen, and nothing else yet */
+void CopySubScreen16(uint32_t Row)
 {
-   const uint8_t* s = GFX.SubScreen + Line * GFX.PPL * 2;
-   const uint8_t* end = s + SNES_WIDTH * 2;
-   uint8_t* p = GFX.Screen + Line * GFX.PPL * 2;
+   const uint8_t* s = GFX.SubScreen + Row * GFX.PPL * 2;
+   const uint8_t* end = s + ((SNES_WIDTH * 2) << GFX.HiRes);
+   uint8_t* p = GFX.Screen + Row * GFX.PPL * 2;
 
    for (; s < end; s += 32, p += 32)
    {

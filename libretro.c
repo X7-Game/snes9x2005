@@ -266,7 +266,7 @@ void S9xInitDisplay(void)
 #endif
    /* cleared: tilerow.h compares the depths of four pixels at a time, also of
     * some in front of a line, and that takes depths under 128 */
-   GFX.SubScreen_buffer = (uint8_t *) calloc(1, GFX.Pitch * h + safety + GFX.Pitch + BAND_SUBSCREEN_SIZE + BAND_DEPTH_SIZE);
+   GFX.SubScreen_buffer = (uint8_t *) calloc(1, GFX.Pitch * h + safety + GFX.Pitch + BAND_BUFFER_SIZE);
    GFX.ZBuffer_buffer = (uint8_t *) calloc(1, (GFX.Pitch >> 1) * h + 2 * safety);
    GFX.SubZBuffer_buffer = (uint8_t *) calloc(1, (GFX.Pitch >> 1) * h + 2 * safety);
 
@@ -278,9 +278,10 @@ void S9xInitDisplay(void)
    GFX.ZBuffer = GFX.ZBuffer_buffer + safety;
    GFX.SubZBuffer = GFX.SubZBuffer_buffer + safety;
 
-   /* What UpdateLoResScreen in gfx.c draws a few lines at a time with. Its
+   /* What UpdateInBands in gfx.c draws a few lines at a time with. Its
     * sub-screen lines and the lines of the screen take different sets of the
-    * data cache, half a line apart: only half of a line is used. */
+    * data cache, half a line apart: only half of a line is used, but for the
+    * few games with a hi-res picture. */
    GFX.BandBuffer = GFX.SubScreen + GFX.Pitch * h;
    GFX.BandBuffer += ((uintptr_t) GFX.Screen + GFX.Pitch / 2 - (uintptr_t) GFX.BandBuffer) & (GFX.Pitch - 1);
 

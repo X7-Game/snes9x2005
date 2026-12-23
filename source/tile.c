@@ -338,6 +338,7 @@ static void WRITE_4PIXELS16_FLIPPED_HALFWIDTH(int32_t Offset, uint8_t* Pixels, u
    }
 }
 
+#ifndef TILE_ROWS
 static void WRITE_4PIXELS16x2(int32_t Offset, uint8_t* Pixels, uint16_t* ScreenColors)
 {
    uint8_t  Pixel, N;
@@ -401,6 +402,7 @@ static void WRITE_4PIXELS16_FLIPPEDx2x2(int32_t Offset, uint8_t* Pixels, uint16_
       }
    }
 }
+#endif
 
 #ifndef TILE_ROWS
 void DrawTile16(uint32_t Tile, int32_t Offset, uint32_t StartLine, uint32_t LineCount)
@@ -442,6 +444,7 @@ void DrawClippedTile16HalfWidth(uint32_t Tile, int32_t Offset, uint32_t StartPix
    RENDER_CLIPPED_TILE_CODE(WRITE_4PIXELS16_HALFWIDTH, WRITE_4PIXELS16_FLIPPED_HALFWIDTH, 2);
 }
 
+#ifndef TILE_ROWS
 void DrawTile16x2(uint32_t Tile, int32_t Offset, uint32_t StartLine, uint32_t LineCount)
 {
    uint8_t* bp;
@@ -479,6 +482,7 @@ void DrawClippedTile16x2x2(uint32_t Tile, int32_t Offset, uint32_t StartPixel, u
    TILE_CLIP_PREAMBLE_CODE();
    RENDER_CLIPPED_TILE_CODE(WRITE_4PIXELS16x2x2, WRITE_4PIXELS16_FLIPPEDx2x2, 8);
 }
+#endif
 
 void DrawLargePixel16(uint32_t Tile, int32_t Offset, uint32_t StartPixel, uint32_t Pixels, uint32_t StartLine, uint32_t LineCount)
 {
