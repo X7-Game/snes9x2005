@@ -322,6 +322,7 @@ uint8_t S9xGetSA1(uint32_t address)
 
 void S9xSetSA1(uint8_t byte, uint32_t address)
 {
+   S9xSA1Wake(); /* H-DMA can get here too, with $21ff as its first register */
    if (address < 0x2200 || address > 0x22ff)
       return;
 

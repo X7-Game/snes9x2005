@@ -15,6 +15,8 @@
  *   vf              V is bit 15
  *   pc              pointer to the next byte of the program
  * The other flags are up to date in F->pl, and the program bank << 16 is F->pb.
+ * BUS() has what will be read from an address where there is nothing: that's
+ * the last byte which was on the data bus, as far as the old functions know.
  *
  * An access to something that is not plain memory leaves for "slow", where the
  * old function does the whole instruction from its start. So nothing that it
@@ -65,6 +67,12 @@
 #define DPIL   DP PTR24(t, 2) ea = t;
 #define DPILY  DP PTR24(t, 2) ea = (t + y) & 0xffffff;
 #define SRIY   ea = (IMM8 + s) & 0xffff; pc++; CYC(ms + TWO) PTR16(t, 2) ea = (t + db + y) & 0xffffff;
+
+/* The last byte of an address stays on the bus: it's from the operand or, if
+ * the instruction reads the data that a pointer points to, from the pointer */
+#define LASTOP  BUS(pc[-1])
+#define LASTP2  BUS(t >> 8)
+#define LASTP3  BUS(t >> 16)
 
 #define IMM_8   v = IMM8; pc++; CYC(ms)
 #define IMM_16  v = IMM16; pc += 2; CYC(2 * ms)
@@ -125,20 +133,20 @@
 
 /* The fifteen addressing modes of the instructions between A and memory */
 #define ALU(H, I, OP) \
-   OPM(H##1, DPXI RD8(v, 2) OP##8, DPXI RD16(v, 2) OP##16) \
-   OPM(H##3, SR RDZ8(v, 2) OP##8, SR RDZ16(v, 2) OP##16) \
-   OPM(H##5, DP RDZ8(v, 2) OP##8, DP RDZ16(v, 2) OP##16) \
-   OPM(H##7, DPIL RD8(v, 2) OP##8, DPIL RD16(v, 2) OP##16) \
-   OPM(H##D, ABS RD8(v, 3) OP##8, ABS RD16(v, 3) OP##16) \
-   OPM(H##F, LNG RD8(v, 4) OP##8, LNG RD16(v, 4) OP##16) \
-   OPM(I##1, DPIY RD8(v, 2) OP##8, DPIY RD16(v, 2) OP##16) \
-   OPM(I##2, DPI RD8(v, 2) OP##8, DPI RD16(v, 2) OP##16) \
-   OPM(I##3, SRIY RD8(v, 2) OP##8, SRIY RD16(v, 2) OP##16) \
-   OPM(I##5, DPX RDZ8(v, 2) OP##8, DPX RDZ16(v, 2) OP##16) \
-   OPM(I##7, DPILY RD8(v, 2) OP##8, DPILY RD16(v, 2) OP##16) \
-   OPM(I##9, ABY RD8(v, 3) OP##8, ABY RD16(v, 3) OP##16) \
-   OPM(I##D, ABX RD8(v, 3) OP##8, ABX RD16(v, 3) OP##16) \
-   OPM(I##F, LNX RD8(v, 4) OP##8, LNX RD16(v, 4) OP##16)
+   OPM(H##1, DPXI LASTP2 RD8(v, 2) OP##8, DPXI LASTP2 RD16(v, 2) OP##16) \
+   OPM(H##3, SR LASTOP RDZ8(v, 2) OP##8, SR LASTOP RDZ16(v, 2) OP##16) \
+   OPM(H##5, DP LASTOP RDZ8(v, 2) OP##8, DP LASTOP RDZ16(v, 2) OP##16) \
+   OPM(H##7, DPIL LASTP3 RD8(v, 2) OP##8, DPIL LASTP3 RD16(v, 2) OP##16) \
+   OPM(H##D, ABS LASTOP RD8(v, 3) OP##8, ABS LASTOP RD16(v, 3) OP##16) \
+   OPM(H##F, LNG LASTOP RD8(v, 4) OP##8, LNG LASTOP RD16(v, 4) OP##16) \
+   OPM(I##1, DPIY LASTP2 RD8(v, 2) OP##8, DPIY LASTP2 RD16(v, 2) OP##16) \
+   OPM(I##2, DPI LASTP2 RD8(v, 2) OP##8, DPI LASTP2 RD16(v, 2) OP##16) \
+   OPM(I##3, SRIY LASTP2 RD8(v, 2) OP##8, SRIY LASTP2 RD16(v, 2) OP##16) \
+   OPM(I##5, DPX LASTOP RDZ8(v, 2) OP##8, DPX LASTOP RDZ16(v, 2) OP##16) \
+   OPM(I##7, DPILY LASTP3 RD8(v, 2) OP##8, DPILY LASTP3 RD16(v, 2) OP##16) \
+   OPM(I##9, ABY LASTOP RD8(v, 3) OP##8, ABY LASTOP RD16(v, 3) OP##16) \
+   OPM(I##D, ABX LASTOP RD8(v, 3) OP##8, ABX LASTOP RD16(v, 3) OP##16) \
+   OPM(I##F, LNX LASTOP RD8(v, 4) OP##8, LNX LASTOP RD16(v, 4) OP##16)
 
    ALU(0, 1, ORA)
    ALU(2, 3, AND)
@@ -157,23 +165,23 @@
    OPM(C9, IMM_8 CMP8, IMM_16 CMP16)
    OPM(E9, IMMRD8 SBC8, IMMRD16 SBC16)
 
-   OPM(24, DP RDZ8(v, 2) BIT8, DP RDZ16(v, 2) BIT16)
-   OPM(2C, ABS RD8(v, 3) BIT8, ABS RD16(v, 3) BIT16)
-   OPM(34, DPX RDZ8(v, 2) BIT8, DPX RDZ16(v, 2) BIT16)
-   OPM(3C, ABX RD8(v, 3) BIT8, ABX RD16(v, 3) BIT16)
+   OPM(24, DP LASTOP RDZ8(v, 2) BIT8, DP LASTOP RDZ16(v, 2) BIT16)
+   OPM(2C, ABS LASTOP RD8(v, 3) BIT8, ABS LASTOP RD16(v, 3) BIT16)
+   OPM(34, DPX LASTOP RDZ8(v, 2) BIT8, DPX LASTOP RDZ16(v, 2) BIT16)
+   OPM(3C, ABX LASTOP RD8(v, 3) BIT8, ABX LASTOP RD16(v, 3) BIT16)
 
 /* STA */
-   OPM(81, DPXI WR8(a, 2) CYC(XONE), DPXI WR16(a, 2) CYC(XONE))
+   OPM(81, DPXI LASTOP WR8(a, 2) CYC(XONE), DPXI LASTOP WR16(a, 2) CYC(XONE))
    OPM(83, SR WRZ8(a, 2), SR WRZ16(a, 2))
    OPM(85, DP WRZ8(a, 2), DP WRZ16(a, 2))
-   OPM(87, DPIL WR8(a, 2), DPIL WR16(a, 2))
+   OPM(87, DPIL LASTOP WR8(a, 2), DPIL LASTOP WR16(a, 2))
    OPM(8D, ABS WR8(a, 3), ABS WR16(a, 3))
    OPM(8F, LNG WR8(a, 4), LNG WR16(a, 4))
-   OPM(91, DPIY WR8(a, 2), DPIY WR16(a, 2))
-   OPM(92, DPI WR8(a, 2), DPI WR16(a, 2))
-   OPM(93, SRIY WR8(a, 2), SRIY WR16(a, 2))
+   OPM(91, DPIY LASTOP WR8(a, 2), DPIY LASTOP WR16(a, 2))
+   OPM(92, DPI LASTOP WR8(a, 2), DPI LASTOP WR16(a, 2))
+   OPM(93, SRIY LASTOP WR8(a, 2), SRIY LASTOP WR16(a, 2))
    OPM(95, DPX WRZ8(a, 2), DPX WRZ16(a, 2))
-   OPM(97, DPILY WR8(a, 2), DPILY WR16(a, 2))
+   OPM(97, DPILY LASTOP WR8(a, 2), DPILY LASTOP WR16(a, 2))
    OPM(99, ABY WR8(a, 3), ABY WR16(a, 3))
    OPM(9D, ABX WR8(a, 3), ABX WR16(a, 3))
    OPM(9F, LNX WR8(a, 4), LNX WR16(a, 4))
@@ -192,21 +200,21 @@
 
 /* LDX, LDY, CPX, CPY */
    OPX(A2, IMM_8 x = v; NZ8(v), IMM_16 x = v; NZ16(v))
-   OPX(A6, DP RDZ8(v, 2) x = v; NZ8(v), DP RDZ16(v, 2) x = v; NZ16(v))
-   OPX(B6, DPY RDZ8(v, 2) x = v; NZ8(v), DPY RDZ16(v, 2) x = v; NZ16(v))
-   OPX(AE, ABS RD8(v, 3) x = v; NZ8(v), ABS RD16(v, 3) x = v; NZ16(v))
-   OPX(BE, ABY RD8(v, 3) x = v; NZ8(v), ABY RD16(v, 3) x = v; NZ16(v))
+   OPX(A6, DP LASTOP RDZ8(v, 2) x = v; NZ8(v), DP LASTOP RDZ16(v, 2) x = v; NZ16(v))
+   OPX(B6, DPY LASTOP RDZ8(v, 2) x = v; NZ8(v), DPY LASTOP RDZ16(v, 2) x = v; NZ16(v))
+   OPX(AE, ABS LASTOP RD8(v, 3) x = v; NZ8(v), ABS LASTOP RD16(v, 3) x = v; NZ16(v))
+   OPX(BE, ABY LASTOP RD8(v, 3) x = v; NZ8(v), ABY LASTOP RD16(v, 3) x = v; NZ16(v))
    OPX(A0, IMM_8 y = v; NZ8(v), IMM_16 y = v; NZ16(v))
-   OPX(A4, DP RDZ8(v, 2) y = v; NZ8(v), DP RDZ16(v, 2) y = v; NZ16(v))
-   OPX(B4, DPX RDZ8(v, 2) y = v; NZ8(v), DPX RDZ16(v, 2) y = v; NZ16(v))
-   OPX(AC, ABS RD8(v, 3) y = v; NZ8(v), ABS RD16(v, 3) y = v; NZ16(v))
-   OPX(BC, ABX RD8(v, 3) y = v; NZ8(v), ABX RD16(v, 3) y = v; NZ16(v))
+   OPX(A4, DP LASTOP RDZ8(v, 2) y = v; NZ8(v), DP LASTOP RDZ16(v, 2) y = v; NZ16(v))
+   OPX(B4, DPX LASTOP RDZ8(v, 2) y = v; NZ8(v), DPX LASTOP RDZ16(v, 2) y = v; NZ16(v))
+   OPX(AC, ABS LASTOP RD8(v, 3) y = v; NZ8(v), ABS LASTOP RD16(v, 3) y = v; NZ16(v))
+   OPX(BC, ABX LASTOP RD8(v, 3) y = v; NZ8(v), ABX LASTOP RD16(v, 3) y = v; NZ16(v))
    OPX(E0, IMM_8 COMPARE8(x), IMM_16 COMPARE16(x))
-   OPX(E4, DP RDZ8(v, 2) COMPARE8(x), DP RDZ16(v, 2) COMPARE16(x))
-   OPX(EC, ABS RD8(v, 3) COMPARE8(x), ABS RD16(v, 3) COMPARE16(x))
+   OPX(E4, DP LASTOP RDZ8(v, 2) COMPARE8(x), DP LASTOP RDZ16(v, 2) COMPARE16(x))
+   OPX(EC, ABS LASTOP RD8(v, 3) COMPARE8(x), ABS LASTOP RD16(v, 3) COMPARE16(x))
    OPX(C0, IMM_8 COMPARE8(y), IMM_16 COMPARE16(y))
-   OPX(C4, DP RDZ8(v, 2) COMPARE8(y), DP RDZ16(v, 2) COMPARE16(y))
-   OPX(CC, ABS RD8(v, 3) COMPARE8(y), ABS RD16(v, 3) COMPARE16(y))
+   OPX(C4, DP LASTOP RDZ8(v, 2) COMPARE8(y), DP LASTOP RDZ16(v, 2) COMPARE16(y))
+   OPX(CC, ABS LASTOP RD8(v, 3) COMPARE8(y), ABS LASTOP RD16(v, 3) COMPARE16(y))
 
 /*
  * The instructions that change memory. RM8 and RM16 read, and make sure that
@@ -214,11 +222,11 @@
  * the same for the direct page.
  */
 #define RMW(D, OP) \
-   OPM(D##6, DP CYC(ONE) RMZ8(v, 2) OP##8 WMZ8(v, 2), DP CYC(ONE) RMZ16(v, 2) OP##16 WMZ16(v, 2)) \
-   OPM(D##E, ABS CYC(ONE) RM8(v, 3) OP##8 WM8(v), ABS CYC(ONE) RM16(v, 3) OP##16 WM16(v))
+   OPM(D##6, DP LASTOP CYC(ONE) RMZ8(v, 2) OP##8 WMZ8(v, 2), DP LASTOP CYC(ONE) RMZ16(v, 2) OP##16 WMZ16(v, 2)) \
+   OPM(D##E, ABS LASTOP CYC(ONE) RM8(v, 3) OP##8 WM8(v), ABS LASTOP CYC(ONE) RM16(v, 3) OP##16 WM16(v))
 #define RMWX(D, OP) \
-   OPM(D##6, DPX CYC(ONE) RMZ8(v, 2) OP##8 WMZ8(v, 2), DPX CYC(ONE) RMZ16(v, 2) OP##16 WMZ16(v, 2)) \
-   OPM(D##E, ABX CYC(ONE) RM8(v, 3) OP##8 WM8(v), ABX CYC(ONE) RM16(v, 3) OP##16 WM16(v))
+   OPM(D##6, DPX LASTOP CYC(ONE) RMZ8(v, 2) OP##8 WMZ8(v, 2), DPX LASTOP CYC(ONE) RMZ16(v, 2) OP##16 WMZ16(v, 2)) \
+   OPM(D##E, ABX LASTOP CYC(ONE) RM8(v, 3) OP##8 WM8(v), ABX LASTOP CYC(ONE) RM16(v, 3) OP##16 WM16(v))
 
    RMW(0, ASL)
    RMWX(1, ASL)
@@ -233,10 +241,10 @@
    RMW(E, INC)
    RMWX(F, INC)
 
-   OPM(04, DP CYC(ONE) RMZ8(v, 2) TSB8 WMZ8(v, 2), DP CYC(ONE) RMZ16(v, 2) TSB16 WMZ16(v, 2))
-   OPM(0C, ABS CYC(ONE) RM8(v, 3) TSB8 WM8(v), ABS CYC(ONE) RM16(v, 3) TSB16 WM16(v))
-   OPM(14, DP CYC(ONE) RMZ8(v, 2) TRB8 WMZ8(v, 2), DP CYC(ONE) RMZ16(v, 2) TRB16 WMZ16(v, 2))
-   OPM(1C, ABS CYC(ONE) RM8(v, 3) TRB8 WM8(v), ABS CYC(ONE) RM16(v, 3) TRB16 WM16(v))
+   OPM(04, DP LASTOP CYC(ONE) RMZ8(v, 2) TSB8 WMZ8(v, 2), DP LASTOP CYC(ONE) RMZ16(v, 2) TSB16 WMZ16(v, 2))
+   OPM(0C, ABS LASTOP CYC(ONE) RM8(v, 3) TSB8 WM8(v), ABS LASTOP CYC(ONE) RM16(v, 3) TSB16 WM16(v))
+   OPM(14, DP LASTOP CYC(ONE) RMZ8(v, 2) TRB8 WMZ8(v, 2), DP LASTOP CYC(ONE) RMZ16(v, 2) TRB16 WMZ16(v, 2))
+   OPM(1C, ABS LASTOP CYC(ONE) RM8(v, 3) TRB8 WM8(v), ABS LASTOP CYC(ONE) RM16(v, 3) TRB16 WM16(v))
 
 /* The same on A */
 #define ONA8(OP)   CYC(ONE) v = a & 0xff; OP a = (a & 0xff00) | v;
@@ -378,7 +386,7 @@
    OPC(AB, CYC(TWO) PULL8(v, 1) db = v << 16; NZ8(v))
    OPC(2B, CYC(TWO) PULL16(v, 1) d = v; NZ16(v))
    OPC(F4, v = IMM16; pc += 2; CYC(2 * ms) PUSH16(v, 3))
-   OPC(D4, DP PTR16(v, 2) PUSH16(v, 2))
+   OPC(D4, DP LASTOP PTR16(v, 2) PUSH16(v, 2))
    OPC(62, v = IMM16; pc += 2; CYC(2 * ms + ONE) v = (v + (pc - F->pcbase)) & 0xffff; PUSH16(v, 3))
 
 /* Branches */
@@ -414,12 +422,12 @@
    OPJ(82, v = IMM16; pc += 2; CYC(2 * ms + ONE) v = (v + (pc - F->pcbase)) & 0xffff; JUMP(F->pb | v))
    OPJ(4C, v = IMM16; CYC(2 * ms) JUMP(F->pb | v))
    OPJ(5C, v = IMM24; CYC(3 * ms) F->pb = v & 0xff0000; JUMP(v))
-   OPJ(6C, ea = IMM16; pc += 2; CYC(2 * ms) RD16(v, 3) JUMP(F->pb | v))
-   OPJ(7C, ea = F->pb | ((IMM16 + x) & 0xffff); pc += 2; CYC(2 * ms) RD16(v, 3) CYC(ONE) JUMP(F->pb | v))
-   OPJ(DC, ea = IMM16; pc += 2; CYC(2 * ms) RD16(v, 3) ea += 2; RD8(t, 3) CYC(TWO) v |= t << 16;
+   OPJ(6C, ea = IMM16; pc += 2; LASTOP CYC(2 * ms) RD16(v, 3) JUMP(F->pb | v))
+   OPJ(7C, ea = F->pb | ((IMM16 + x) & 0xffff); pc += 2; LASTOP CYC(2 * ms) RD16(v, 3) CYC(ONE) JUMP(F->pb | v))
+   OPJ(DC, ea = IMM16; pc += 2; LASTOP CYC(2 * ms) RD16(v, 3) ea += 2; RD8(t, 3) CYC(TWO) v |= t << 16;
       F->pb = v & 0xff0000; JUMP(v))
    OPJ(20, t = IMM16; pc += 2; CYC(2 * ms) v = pc - 1 - F->pcbase; PUSH16(v, 3) CYC(ONE) JUMP(F->pb | t))
-   OPJ(FC, ea = F->pb | ((IMM16 + x) & 0xffff); pc += 2; CYC(2 * ms) RD16A(t, 3)
+   OPJ(FC, ea = F->pb | ((IMM16 + x) & 0xffff); pc += 2; LASTOP CYC(2 * ms) RD16A(t, 3)
       v = pc - 1 - F->pcbase; PUSH16(v, 3) CYC(ONE) JUMP(F->pb | t))
    OPJ(22, t = IMM24; pc += 3; CYC(3 * ms) v = pc - 1 - F->pcbase; PUSH24(F->pb >> 16, v, 4)
       F->pb = t & 0xff0000; JUMP(t))
@@ -432,6 +440,7 @@
       t = pc[0]; \
       ea = (pc[1] << 16) | x; \
       pc += 2; \
+      LASTOP \
       CYC(2 * ms + TWO) \
       db = t << 16; \
       RD8A(v, 3) \

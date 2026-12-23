@@ -101,7 +101,7 @@ void S9xSA1BlocksChanged(uint32_t first, uint32_t count)
    }
 }
 
-STATE_FUNCTIONS(SA1, SA1, 0)
+STATE_FUNCTIONS(SA1, SA1, 0, 0)
 
 /* Does it need its turns? Not if it's stopped, or waits for an interrupt */
 bool S9xSA1Awake()
@@ -109,7 +109,7 @@ bool S9xSA1Awake()
    return SA1.Executing && !loop.asleep && (!SA1.WaitingForInterrupt || (SA1.Flags & IRQ_PENDING_FLAG));
 }
 
-/* The main CPU is about to access something that both CPUs can see */
+/* See cpuloop.h */
 void S9xSA1Wake()
 {
    if (loop.asleep)
@@ -194,6 +194,7 @@ static int32_t record_idle(SLoop* F, int32_t rem, bool* good)
 #define TWO   0
 #define XONE  0
 #define CYC(clocks)
+#define BUS(value)
 #define CLRWAIT
 #define LOOPED
 

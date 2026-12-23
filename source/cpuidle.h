@@ -30,6 +30,9 @@
 #define IDLE_STEPS 24  /* instructions in a loop, */
 #define IDLE_POLLS 12  /* bytes it accesses, */
 #define IDLE_TRIES 4   /* times to record it again if something is different */
+#ifndef IDLE_PATIENCE
+#define IDLE_PATIENCE 128 /* look-ups until the next try to record, at most */
+#endif
 #define IDLE_INDEX(pc) (((uintptr_t) (pc) ^ ((uintptr_t) (pc) >> 6)) & 63)
 
 typedef struct
@@ -41,7 +44,8 @@ typedef struct
    uint32_t pb;     /* << 16 */
    uint8_t* pc;
    uint8_t* pcbase;
-   int32_t  speed;  /* CPU.MemSpeed */
+   int16_t  speed;  /* CPU.MemSpeed */
+   int16_t  bus;    /* OpenBus: the first round may begin with another one */
 } SState;
 
 typedef struct
@@ -111,12 +115,13 @@ typedef struct
 #define IDLE_RECORD 2            /* find out whether it's one */
 
 /* get_state(), set_state() and same_state(): between an SState and a CPU's
- * structures. REGS has the registers and flags, PTRS the pointers.
+ * structures. REGS has the registers and flags, PTRS the pointers. All three
+ * leave out the bus but get_state().
  * look_up(): is the CPU in a wait loop? */
 #define PACKED_FLAGS(REGS) \
    ((REGS.Registers.P.W & ~(Carry | Zero | Negative | Overflow)) | REGS._Carry | (REGS._Zero ? 0 : Zero) | \
     (REGS._Negative & Negative) | (REGS._Overflow ? Overflow : 0))
-#define STATE_FUNCTIONS(REGS, PTRS, SPEED) \
+#define STATE_FUNCTIONS(REGS, PTRS, SPEED, OPENBUS) \
 static void get_state(SState* state) \
 { \
    state->ax = REGS.Registers.A.W | (REGS.Registers.X.W << 16); \
@@ -127,6 +132,7 @@ static void get_state(SState* state) \
    state->pc = PTRS.PC; \
    state->pcbase = PTRS.PCBase; \
    state->speed = SPEED; \
+   state->bus = OPENBUS; \
 } \
  \
 static void set_state(const SState* state) \
@@ -173,6 +179,8 @@ static int32_t look_up(SIdles* idles, const SIdleEntry** found) \
       { \
          if (S9xIdleSameMemory(idle)) \
          { \
+            if (idle->step[entry->step].state.bus != OPENBUS) \
+               return IDLE_RUN; \
             idle->changed = false; \
             idle->tries = IDLE_TRIES; \
             return IDLE_SLEEP; \
@@ -215,7 +223,6 @@ static INLINE bool in_shared_memory(const uint8_t* pointer)
 int32_t S9xSA1Turns(int32_t turns);
 void S9xSA1Watch(const SIdle* idle);
 bool S9xSA1Awake(void);
-void S9xSA1Wake(void);
 void S9xSA1BlocksChanged(uint32_t first, uint32_t count);
 
 #endif /* CPU_LOOP */

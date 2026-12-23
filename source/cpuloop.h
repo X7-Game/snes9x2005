@@ -20,6 +20,10 @@ void S9xCPUMapChanged(uint32_t first, uint32_t count);
  * SA1.BWRAM. (The rest of SA1.Map only changes with Memory.Map.) */
 void S9xSA1WindowChanged(void);
 
+/* To be called before anything but the SA-1 itself changes its registers or
+ * the memory that both CPUs can see: the SA-1 may be asleep in a wait loop */
+void S9xSA1Wake(void);
+
 /* While the loops find out what a wait loop does, the memory functions have
  * to tell them about each byte: "value" is -1 for a read */
 extern bool S9xCPULoopRecording;
@@ -35,6 +39,7 @@ void S9xSA1LoopAccess(uint32_t address, int32_t value);
 #else
 #define S9xCPUMapChanged(first, count) ((void) 0)
 #define S9xSA1WindowChanged() ((void) 0)
+#define S9xSA1Wake() ((void) 0)
 #define CPU_LOOP_ACCESS(address, value) ((void) 0)
 #define SA1_LOOP_ACCESS(address, value) ((void) 0)
 #endif

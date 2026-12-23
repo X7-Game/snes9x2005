@@ -24,6 +24,10 @@
  *    instructions that aren't written here, the old function does the whole
  *    instruction.
  *  - A loop that only waits for something is not run at all: see cpuidle.h.
+ *
+ * There's one exception to "the same". Where nothing is mapped, the last byte
+ * on the data bus is read (OpenBus), and the SA-1's instructions change that
+ * byte too in cpuops.c. Here only the main CPU's do.
  */
 
 #include "snes9x.h"
@@ -65,6 +69,7 @@ typedef struct
    uint8_t* pcbase;     /* CPU.PCBase */
    bool     masked;     /* an interrupt waits for the I flag to clear */
    bool     has_sa1;
+   uint32_t bus;        /* OpenBus is only up to date for the old functions */
    int32_t* log_end;
    int32_t* log_apu;    /* the first instruction in the log ... */
    int32_t* log_sa1;    /* ... the APU or the SA-1 has not caught up with */
@@ -237,6 +242,8 @@ static void before_instruction(SLoop* F)
 
       /* An interrupt takes time, but the APU had its turn already */
       apu_done = CPU.Cycles != cycles;
+      if (apu_done)
+         F->bus = OpenBus;
       if (!(CPU.Flags & SCAN_KEYS_FLAG))
          break;
 
@@ -262,10 +269,12 @@ static void after_instruction(SLoop* F)
    run_apu(F);
    if (CPU.Cycles >= CPU.NextEvent)
    {
+      OpenBus = F->bus; /* HDMA may read from there */
       if (Settings.SuperFX)
          S9xDoHBlankProcessing_SFX();
       else
          S9xDoHBlankProcessing_NoSFX();
+      F->bus = OpenBus;
    }
 }
 
@@ -291,7 +300,9 @@ static void run_old(SLoop* F, uint32_t address)
    S9xFixCycles();
    CPU.PCAtOpcodeStart = CPU.PC;
    CPU.Cycles += CPU.MemSpeed;
+   OpenBus = F->bus;
    (*ICPU.S9xOpcodes[*CPU.PC++].S9xOpcode)();
+   F->bus = OpenBus;
    set_limit(F);
 }
 
@@ -495,7 +506,7 @@ void S9xIdleFailed(SIdles* idles)
 {
    if (idles->patience > 0)
       return;
-   if (idles->failures < 128)
+   if (idles->failures < IDLE_PATIENCE)
       idles->failures *= 2;
    idles->patience = idles->failures;
 }
@@ -527,7 +538,7 @@ bool S9xIdleSameMemory(const SIdle* idle)
  * The main CPU's
  */
 
-STATE_FUNCTIONS(ICPU, CPU, CPU.MemSpeed)
+STATE_FUNCTIONS(ICPU, CPU, CPU.MemSpeed, loop.bus)
 
 /* Is there an end to the loop that the CPU sleeps in? */
 bool S9xCPULoopEnds(const SIdle* idle)
@@ -563,17 +574,16 @@ void S9xCPULoopAccess(uint32_t address, int32_t value)
       idle->bad = true;
 }
 
-/* Run a round of the loop that the CPU is in. Returns false if it's no wait
- * loop. It may end at the next event. */
+/* Run a round of the loop that the CPU is in: at least one instruction, and
+ * no more after the next event is due or an interrupt comes. Returns false if
+ * it's no wait loop. */
 static bool record_idle(SLoop* F)
 {
    SIdle*         idle = S9xIdleStart(&F->idles);
-   uint32_t       flags = ICPU.Registers.P.W & (IRQ | Decimal | Emulation);
+   uint32_t       flags = ICPU.Registers.P.W & (IRQ | Decimal);
    const uint8_t* target[IDLE_STEPS];
    int32_t        i, j;
 
-   if (flags & Emulation)
-      return false;
    get_state(&idle->step[0].state);
    do
    {
@@ -627,12 +637,18 @@ static bool record_idle(SLoop* F)
          run_sa1(F, F->log_end); /* it may interrupt this */
 
       if (idle->bad || clocks > 255 || CPU.NextEvent != event ||
-          (ICPU.Registers.P.W & (IRQ | Decimal | Emulation)) != flags)
+          (ICPU.Registers.P.W & (IRQ | Decimal | Emulation)) != flags || /* it isn't in emulation mode */
+          (opcode == 0xcb && CPU.PC != pc)) /* the SA-1 has ended this WAI at once */
          return false;
       if (CPU.PC == idle->step[0].state.pc)
       {
          if (!same_state(&idle->step[0].state))
             return false;
+         if (idle->step[0].state.bus != F->bus)
+         {
+            F->idles.patience = 1; /* that was the first round: try again */
+            return false;
+         }
          for (i = 0; i < idle->count; i++)
          {
             idle->pace[i].target = NOWHERE;
@@ -692,7 +708,6 @@ static bool sleep_in(SLoop* F, const SIdle* idle, int32_t at)
 {
    uint8_t* other = CPU.WaitAddress;
    uint8_t* start = CPU.PCAtOpcodeStart;
-   bool     check_code = F->has_sa1 && idle->in_ram;
    bool     more = false;
    bool     changed = false;
    bool     waiting;
@@ -774,6 +789,9 @@ static bool sleep_in(SLoop* F, const SIdle* idle, int32_t at)
 
       CPU.Cycles = F->limit - w.rem;
       F->log_end = w.lg;
+      F->bus = idle->step[w.at].state.bus;
+      if (w.blocked && sa1)
+         run_sa1(F, w.lg); /* it may interrupt the next instruction */
       if (w.blocked || changed)
          break;
 
@@ -791,7 +809,7 @@ static bool sleep_in(SLoop* F, const SIdle* idle, int32_t at)
       F->log_sa1 = F->log_apu = F->log_end = F->log;
       F->limit = CPU.NextEvent;
       F->masked = CPU.Flags != 0;
-      if (!S9xIdleSameMemory(idle) || (check_code && !S9xIdleSameCode(idle)))
+      if (!S9xIdleSameMemory(idle) || (idle->in_ram && !S9xIdleSameCode(idle)) || F->bus != idle->step[w.at].state.bus)
          break;
    }
 
@@ -805,7 +823,7 @@ static bool sleep_in(SLoop* F, const SIdle* idle, int32_t at)
    else if (w.wait != WAIT_NULL)
       CPU.WaitAddress = idle->step[w.wait].state.pc;
    CPU.PCAtOpcodeStart = w.last < 0 ? start : idle->step[w.last].state.pc;
-   if (changed && CPU.Flags)
+   if (CPU.Flags && (changed || (w.blocked && !interrupt_masked())))
    {
       run_apu(F);
       return true;
@@ -822,7 +840,6 @@ static bool __attribute__((noinline)) go_on(SLoop* F)
    while (!finishedFrame)
    {
       const SIdleEntry* entry;
-      bool              good;
 
       before_instruction(F);
       if (CPU.Flags && (!F->masked || *CPU.PC == 0xcb))
@@ -835,11 +852,13 @@ static bool __attribute__((noinline)) go_on(SLoop* F)
             return true;
          break;
       case IDLE_RECORD:
-         good = record_idle(F);
-         if (!good)
+         if (CheckEmulation())
+         {
             S9xIdleFailed(&F->idles);
-         if (!good && CPU.Cycles < F->limit)
             return true;
+         }
+         if (!record_idle(F))
+            S9xIdleFailed(&F->idles);
          after_instruction(F);
          break;
       default:
@@ -905,6 +924,7 @@ static bool quiet(SLoop* F, const uint8_t* pc)
    if (unlikely((uintptr_t) pc == wait)) \
       goto looped;
 #define CYC(clocks)   rem -= (clocks);
+#define BUS(value)    F->bus = (value);
 #define XONE          (F->pl & IndexFlag ? ONE : 0)
 #define CLRWAIT       wait = 0;
 #define IRQFLAG(length) \
@@ -920,7 +940,8 @@ static bool quiet(SLoop* F, const uint8_t* pc)
 #define LEAVEA(len)   { ea = ANYWHERE; pc -= (len); goto slow; }
 
 #define BLOCK(address)  const SBlock* b_ = &F->map[(address) >> 12];
-/* The second byte of a word may be in another block */
+/* The second byte of a word may be in another block, and OpenBus gets the
+ * first one then */
 #define LAST(address)   (!(((address) + 1) & 0xfff))
 #define WAIT(len)       wait ^= (wait ^ ((uintptr_t) pc - (len))) & (intptr_t) b_->ram;
 
@@ -1020,7 +1041,7 @@ static bool quiet(SLoop* F, const uint8_t* pc)
    }
 #define RDZ16(value, len) \
    { \
-      if (unlikely(ea >= 0x1fff)) \
+      if (unlikely(ea >= 0x2000 || LAST(ea))) \
          LEAVE(len) \
       value = ram[ea] | (ram[ea + 1] << 8); \
       rem -= SLOW * 2; \
@@ -1050,7 +1071,7 @@ static bool quiet(SLoop* F, const uint8_t* pc)
 /* A pointer: where it points to is yet unknown */
 #define PTR16(value, len) \
    { \
-      if (unlikely(ea >= 0x1fff)) \
+      if (unlikely(ea >= 0x2000 || LAST(ea))) \
          LEAVEA(len) \
       value = ram[ea] | (ram[ea + 1] << 8); \
       rem -= SLOW * 2; \
@@ -1058,7 +1079,7 @@ static bool quiet(SLoop* F, const uint8_t* pc)
    }
 #define PTR24(value, len) \
    { \
-      if (unlikely(ea >= 0x1ffe)) \
+      if (unlikely(ea >= 0x1ffe || LAST(ea))) \
          LEAVEA(len) \
       value = ram[ea] | (ram[ea + 1] << 8) | (ram[ea + 2] << 16); \
       rem -= SLOW * 3; \
@@ -1222,6 +1243,7 @@ irq_flag:
 void S9xCPULoop()
 {
    loop.has_sa1 = Settings.SA1;
+   loop.bus = OpenBus;
    before_instruction(&loop);
    run_cpu(&loop, Memory.RAM);
 
