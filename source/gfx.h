@@ -26,6 +26,13 @@ void S9xDeinitGFX(void);
 #define UPDATE_SCREEN_BAND 8
 #endif
 
+/* A sprite that is on a line, and which of its lines is there */
+typedef struct
+{
+   int8_t  Sprite;
+   uint8_t Line;
+} OBJOnLine;
+
 typedef struct
 {
    uint8_t*    Screen_buffer;
@@ -90,16 +97,16 @@ typedef struct
    uint8_t     OBJWidths[128];
    uint8_t     OBJVisibleTiles[128];
 
+   /* The sprites on every line, from the one in front to the one behind all
+    * others: the first one is OBJFirst, or if OBJFirstByLine another one on
+    * every line, and they go on by their numbers from there. */
+   uint8_t     OBJFirst;
+   bool        OBJFirstByLine;
    struct
    {
-      uint8_t RTOFlags;
-      int16_t Tiles;
-
-      struct
-      {
-         int8_t  Sprite;
-         uint8_t Line;
-      } OBJ[32];
+      uint8_t   RTOFlags;
+      int16_t   Tiles;     /* below 0: that many are too many, and not drawn */
+      OBJOnLine OBJ[33];   /* 32 at most, and then one with Sprite = -1 */
    } OBJLines [SNES_HEIGHT_EXTENDED];
 
    uint8_t     r212c;

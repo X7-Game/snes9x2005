@@ -366,13 +366,14 @@ TILE_INLINE void DrawWideTile(const bool TwoRows, uint32_t Tile, int32_t Offset,
    const uint32_t z1 = ZTEST(GFX.Z1);
    const uint32_t z2 = X4(GFX.Z2);
    const uint32_t next = GFX.RealPitch >> 1;
+   const uint32_t line = GFX.PPL << GFX.TwoRows;
    (void) l;
    if (!LineCount)
       return;
    TILE_PREAMBLE_CODE();
    bp = pCache + ((Tile & V_FLIP) ? 56 - StartLine : StartLine);
 
-   for (; LineCount; LineCount--, bp += (Tile & V_FLIP) ? -8 : 8, sp += GFX.PPL, dp += GFX.PPL)
+   for (; LineCount; LineCount--, bp += (Tile & V_FLIP) ? -8 : 8, sp += line, dp += line)
    {
       uint32_t p0 = LOADW(bp), p1 = LOADW(bp + 4);
 

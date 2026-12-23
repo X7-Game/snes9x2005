@@ -191,20 +191,21 @@ static void make_colours(void)
 
 static void make_sprites(void)
 {
-   uint32_t kind = below(4), i;
-   w(0x2101, byte());
+   uint32_t kind = below(5), i;
+   /* kind 4 are small ones: 32 of them on a line, and not too many tiles */
+   w(0x2101, kind == 4 ? byte() & 0x3f : byte());
    w(0x2102, 0);
    w(0x2103, 0);
    for (i = 0; i < 128; i++)
    {
-      uint32_t y = kind == 0 ? 240 : kind == 1 ? below(256) : below(40) + 60;
+      uint32_t y = kind == 0 ? 240 : kind == 1 ? below(256) : kind == 4 ? below(28) + 60 : below(40) + 60;
       w(0x2104, byte());
       w(0x2104, (uint8_t) y);
       w(0x2104, byte());
       w(0x2104, byte());
    }
    for (i = 0; i < 32; i++)
-      w(0x2104, kind == 3 ? byte() : byte() & byte());
+      w(0x2104, kind == 3 ? byte() : kind == 4 ? 0 : byte() & byte());
    if (chance(20))
    {
       w(0x2102, byte());

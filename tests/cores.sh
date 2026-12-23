@@ -30,7 +30,11 @@ fi
 # functions WRAP... are called.
 build_core() {
    tree=$1 name=$2
-   flags="$CFLAGS -w -fPIC -fno-strict-overflow -DLOAD_FROM_MEMORY -DLAGFIX -DHAVE_STDINT_H"
+   # -fno-aggressive-loop-optimizations is for a loop of the original core that
+   # reads one entry more than a line's list of 32 sprites has. To GCC that is
+   # a promise that there are never 32, and then the loop doesn't stop there.
+   flags="$CFLAGS -w -fPIC -fno-strict-overflow -fno-aggressive-loop-optimizations"
+   flags="$flags -DLOAD_FROM_MEMORY -DLAGFIX -DHAVE_STDINT_H"
    flags="$flags -I$tree/source -I$tree -I$tree/libretro-common/include $3"
    shift 3
    wrap=

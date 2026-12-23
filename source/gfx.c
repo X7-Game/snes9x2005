@@ -636,7 +636,9 @@ void S9xSetupOBJ(void)
     * normal FirstSprite, or priority is FirstSprite+Y. The first two are
     * easy, the last is somewhat more ... interesting. So we split them up. */
 
-   if (!PPU.OAMPriorityRotation || !(PPU.OAMFlip & PPU.OAMAddr & 1))
+   GFX.OBJFirst = PPU.FirstSprite;
+   GFX.OBJFirstByLine = PPU.OAMPriorityRotation && (PPU.OAMFlip & PPU.OAMAddr & 1);
+   if (!GFX.OBJFirstByLine)
    {
       int32_t Y;
       int32_t i;
@@ -703,9 +705,8 @@ void S9xSetupOBJ(void)
          S = (S + 1) & 0x7F;
       } while (S != FirstSprite);
 
-      for (Y = 0; Y < SNES_HEIGHT_EXTENDED; Y++)
-         if (LineOBJ[Y] < 32) /* Add the sentinel */
-            GFX.OBJLines[Y].OBJ[LineOBJ[Y]].Sprite = -1;
+      for (Y = 0; Y < SNES_HEIGHT_EXTENDED; Y++) /* Add the sentinel */
+         GFX.OBJLines[Y].OBJ[LineOBJ[Y]].Sprite = -1;
       for (Y = 1; Y < SNES_HEIGHT_EXTENDED; Y++)
          GFX.OBJLines[Y].RTOFlags |= GFX.OBJLines[Y - 1].RTOFlags;
    }
@@ -793,8 +794,7 @@ void S9xSetupOBJ(void)
                S = (S + 1) & 0x7F;
             } while (S != FirstSprite);
          }
-         if (j < 32)
-            GFX.OBJLines[Y].OBJ[j].Sprite = -1;
+         GFX.OBJLines[Y].OBJ[j].Sprite = -1;
       }
    }
 
@@ -857,10 +857,87 @@ static void GetOBJWindows(const ClipData* Clip, OBJWindow Windows [7])
    }
 }
 
+/* One sprite's tiles, on Count lines from the one at Offset on. Line is which of
+ * the sprite's lines comes first; all of them are in the same row of tiles. No
+ * more than MaxTiles tiles are drawn. */
+static void DrawOBJTiles(int32_t S, uint32_t Line, uint32_t Count, int32_t Offset, int32_t MaxTiles, const OBJWindow* Windows)
+{
+   uint32_t BaseTile = (((Line << 1) + (PPU.OBJ[S].Name & 0xf0)) & 0xf0) | (PPU.OBJ[S].Name & 0x100) | (PPU.OBJ[S].Palette << 10);
+   uint32_t TileX = PPU.OBJ[S].Name & 0x0f;
+   uint32_t TileLine = (Line & 7) * 8;
+   int32_t TileInc = 1;
+   int32_t X = PPU.OBJ[S].HPos;
+   int32_t O;
+   bool WinStat = true;
+   int32_t WinIdx = 0, NextPos = -1000;
+
+   if (PPU.OBJ[S].HFlip)
+   {
+      TileX = (TileX + (GFX.OBJWidths[S] >> 3) - 1) & 0x0f;
+      BaseTile |= H_FLIP;
+      TileInc = -1;
+   }
+   if (PPU.OBJ[S].VFlip)
+   {
+      /* These count from the tile's last line */
+      BaseTile |= V_FLIP;
+      TileLine = 56 - TileLine;
+   }
+
+   if (X == -256)
+      X = 256;
+   for (O = Offset + X * (int32_t) GFX.PixSize; X <= 256 && X < PPU.OBJ[S].HPos + GFX.OBJWidths[S]; TileX = (TileX + TileInc) & 0x0f, X += 8, O += 8 * GFX.PixSize)
+   {
+      if (X < -7 || --MaxTiles < 0 || X == 256)
+         continue;
+      if (X >= NextPos)
+      {
+         for (; WinIdx < 7 && Windows[WinIdx].Pos <= X; WinIdx++);
+         if (WinIdx == 0)
+            WinStat = false;
+         else
+            WinStat = Windows[WinIdx - 1].Value;
+         NextPos = (WinIdx < 7) ? Windows[WinIdx].Pos : 1000;
+      }
+
+      if (X + 8 < NextPos)
+      {
+         if (WinStat)
+            (*DrawTilePtr)(BaseTile | TileX, O, TileLine, Count);
+      }
+      else
+      {
+         int32_t x = X;
+         while (x < X + 8)
+         {
+            if (WinStat)
+               (*DrawClippedTilePtr)(BaseTile | TileX, O, x - X, NextPos - x, TileLine, Count);
+            x = NextPos;
+            for (; WinIdx < 7 && Windows[WinIdx].Pos <= x; WinIdx++);
+            if (WinIdx == 0)
+               WinStat = false;
+            else
+               WinStat = Windows[WinIdx - 1].Value;
+            NextPos = (WinIdx < 7) ? Windows[WinIdx].Pos : 1000;
+            if (NextPos > X + 8)
+               NextPos = X + 8;
+         }
+      }
+   }
+}
+
+/* The lines whose sprites DrawOBJS draws together. More would do no harm, but
+ * no good either: it's what a row of tiles has. */
+#define OBJ_LINES 8
+
 static void DrawOBJS(bool OnMain, uint8_t D)
 {
    OBJWindow Windows [7];
-   uint32_t Y, Offset;
+   const uint32_t Pitch = GFX.PPL << GFX.TwoRows;
+   uint32_t Y = GFX.StartY >> GFX.TwoRows;
+   uint32_t Offset = GFX.StartY * GFX.PPL;
+   uint32_t Lines, i, n;
+
    BG.BitShift = 4;
    BG.TileShift = 5;
    BG.TileAddress = PPU.OBJNameBase;
@@ -901,82 +978,58 @@ static void DrawOBJS(bool OnMain, uint8_t D)
 
    GFX.Z1 = D + 2;
 
-   for (Y = GFX.StartY >> GFX.TwoRows, Offset = GFX.StartY * GFX.PPL; Y <= GFX.EndY >> GFX.TwoRows; Y++, Offset += GFX.PPL << GFX.TwoRows)
+   /* Several lines at a time, and all of their sprites from front to back. A
+    * line that has too many tiles, or another order, is on its own. */
+   for (; Y <= GFX.EndY >> GFX.TwoRows; Y += Lines, Offset += Lines * Pitch)
    {
-      int32_t I = 0;
-      int32_t tiles = GFX.OBJLines[Y].Tiles;
-      int32_t S;
-      for (S = GFX.OBJLines[Y].OBJ[I].Sprite; S >= 0 && I < 32; S = GFX.OBJLines[Y].OBJ[++I].Sprite)
+      const OBJOnLine* Next [OBJ_LINES];     /* on each line */
+      int32_t Tiles = GFX.OBJLines[Y].Tiles;
+
+      Next [0] = GFX.OBJLines[Y].OBJ;
+      Lines = 1;
+      if (Tiles >= 0)
       {
-         int32_t TileInc = 1;
-         int32_t TileLine;
-         int32_t TileX;
-         int32_t BaseTile;
-         bool WinStat = true;
-         int32_t WinIdx = 0, NextPos = -1000;
-         int32_t t, O;
-         int32_t X;
+         Tiles = 1000;
+         if (!GFX.OBJFirstByLine)
+            for (; Lines < OBJ_LINES && Y + Lines <= GFX.EndY >> GFX.TwoRows && GFX.OBJLines[Y + Lines].Tiles >= 0; Lines++)
+               Next [Lines] = GFX.OBJLines[Y + Lines].OBJ;
+      }
 
-         tiles += GFX.OBJVisibleTiles[S];
-         if (tiles <= 0)
-            continue;
+      for (;;)
+      {
+         uint32_t First = 128;
+         int32_t S;
 
-         if (OnMain && SUB_OR_ADD(4))
+         for (i = 0; i < Lines; i++)
+            if (Next [i]->Sprite >= 0)
+            {
+               uint32_t Order = (Next [i]->Sprite - GFX.OBJFirst) & 0x7f;
+               if (Order < First)
+                  First = Order;
+            }
+         if (First == 128)
+            break;
+         S = (First + GFX.OBJFirst) & 0x7f;
+
+         Tiles += GFX.OBJVisibleTiles[S];
+         if (Tiles > 0 && OnMain && SUB_OR_ADD(4))
             SelectTileRenderer(!GFX.Pseudo && PPU.OBJ [S].Palette < 4);
-
-         BaseTile = (((GFX.OBJLines[Y].OBJ[I].Line << 1) + (PPU.OBJ[S].Name & 0xf0)) & 0xf0) | (PPU.OBJ[S].Name & 0x100) | (PPU.OBJ[S].Palette << 10);
-         TileX = PPU.OBJ[S].Name & 0x0f;
-         TileLine = (GFX.OBJLines[Y].OBJ[I].Line & 7) * 8;
-
-         if (PPU.OBJ[S].HFlip)
-         {
-            TileX = (TileX + (GFX.OBJWidths[S] >> 3) - 1) & 0x0f;
-            BaseTile |= H_FLIP;
-            TileInc = -1;
-         }
-
          GFX.Z2 = (PPU.OBJ[S].Priority + 1) * 4 + D;
 
-         X = PPU.OBJ[S].HPos;
-         if (X == -256)
-            X = 256;
-         for (t = tiles, O = Offset + X * GFX.PixSize; X <= 256 && X < PPU.OBJ[S].HPos + GFX.OBJWidths[S]; TileX = (TileX + TileInc) & 0x0f, X += 8, O += 8 * GFX.PixSize)
+         for (i = 0; i < Lines; i += n)
          {
-            if (X < -7 || --t < 0 || X == 256)
-               continue;
-            if (X >= NextPos)
-            {
-               for (; WinIdx < 7 && Windows[WinIdx].Pos <= X; WinIdx++);
-               if (WinIdx == 0)
-                  WinStat = false;
-               else
-                  WinStat = Windows[WinIdx - 1].Value;
-               NextPos = (WinIdx < 7) ? Windows[WinIdx].Pos : 1000;
-            }
+            uint32_t Line = Next [i]->Line;
 
-            if (X + 8 < NextPos)
-            {
-               if (WinStat)
-                  (*DrawTilePtr)(BaseTile | TileX, O, TileLine, 1);
-            }
-            else
-            {
-               int32_t x = X;
-               while (x < X + 8)
-               {
-                  if (WinStat)
-                     (*DrawClippedTilePtr)(BaseTile | TileX, O, x - X, NextPos - x, TileLine, 1);
-                  x = NextPos;
-                  for (; WinIdx < 7 && Windows[WinIdx].Pos <= x; WinIdx++);
-                  if (WinIdx == 0)
-                     WinStat = false;
-                  else
-                     WinStat = Windows[WinIdx - 1].Value;
-                  NextPos = (WinIdx < 7) ? Windows[WinIdx].Pos : 1000;
-                  if (NextPos > X + 8)
-                     NextPos = X + 8;
-               }
-            }
+            n = 1;
+            if (Next [i]->Sprite != S)
+               continue;
+            Next [i]++;
+            /* the lines after that in the same row of tiles */
+            for (; i + n < Lines && Next [i + n]->Sprite == S && (Next [i + n]->Line ^ Line) < 8
+                 && Next [i + n]->Line == (PPU.OBJ[S].VFlip ? Line - n : Line + n); n++)
+               Next [i + n]++;
+            if (Tiles > 0)
+               DrawOBJTiles(S, Line, n, Offset + i * Pitch, Tiles, Windows);
          }
       }
    }
