@@ -283,7 +283,7 @@
    OPC(B8, vf = 0; CYC(ONE))
    OPC(D8, CYC(ONE))
    OPC(58, F->pl &= ~IRQ; CYC(ONE) IRQFLAG(1))
-   OPC(78, F->pl |= IRQ; CYC(ONE) IRQFLAG(1))
+   OPC(78, F->pl |= IRQ; CYC(ONE))
 
    op_C2: /* REP */
    {
@@ -338,10 +338,6 @@
             vf = 0x8000;
          if (bits & Decimal)
             tab = tabs[4];
-         if (bits & IRQ)
-         {
-            IRQFLAG(2)
-         }
       }
    }
    NEXT(pc - 2)
