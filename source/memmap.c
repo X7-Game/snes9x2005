@@ -253,33 +253,60 @@ static char* Safe(const char* s)
    return safe;
 }
 
+/* The big tables begin on a line of the data cache: then a tile in the tile
+ * cache is two lines of 32 bytes, and not three, and so is a row of 32 tiles
+ * in a tile map. malloc() leaves large blocks 8 bytes into a line. The block's
+ * own address is kept in front of the table. */
+#define TABLE_ALIGN 64
+
+static uint8_t* AlignTable(uint8_t* Block)
+{
+   uint8_t* Table;
+   if (!Block)
+      return NULL;
+   Table = Block + TABLE_ALIGN - ((uintptr_t) Block & (TABLE_ALIGN - 1));
+   memcpy(Table - sizeof(Block), &Block, sizeof(Block));
+   return Table;
+}
+
+/* Size bytes, all 0 */
+static uint8_t* AllocTable(size_t Size)
+{
+   return AlignTable((uint8_t*) calloc(Size + TABLE_ALIGN, 1));
+}
+
+static void FreeTable(uint8_t* Table)
+{
+   uint8_t* Block;
+   memcpy(&Block, Table - sizeof(Block), sizeof(Block));
+   free(Block);
+}
+
 /**********************************************************************************************/
 /* S9xInitMemory()                                                                                     */
 /* This function allocates and zeroes all the memory needed by the emulator                   */
 /**********************************************************************************************/
 bool S9xInitMemory(void)
 {
-   /* DS2 DMA notes: These would do well to be allocated with 32 extra bytes
-      so they can be 32-byte aligned. [Neb] */
-   Memory.RAM   = (uint8_t*) calloc(0x20000, 1);
-   Memory.SRAM  = (uint8_t*) calloc(0x20000, 1);
-   Memory.VRAM  = (uint8_t*) calloc(0x10000, 1);
-   Memory.BSRAM = (uint8_t*) calloc(0x80000, 1);
+   Memory.RAM   = AllocTable(0x20000);
+   Memory.SRAM  = AllocTable(0x20000);
+   Memory.VRAM  = AllocTable(0x10000);
+   Memory.BSRAM = AllocTable(0x80000);
    /* Don't bother initializing ROM, we will load a game anyway. */
 #ifdef DS2_DMA
    Memory.ROM   = (uint8_t*) AlignedMalloc(MAX_ROM_SIZE + 0x200 + 0x8000, 32, &PtrAdj.ROM);
 #else
-   Memory.ROM   = (uint8_t*) malloc(MAX_ROM_SIZE + 0x200 + 0x8000);
+   Memory.ROM   = AlignTable((uint8_t*) malloc(MAX_ROM_SIZE + 0x200 + 0x8000 + TABLE_ALIGN));
 #endif
    Memory.FillRAM = NULL;
 
-   IPPU.TileCache [TILE_2BIT] = (uint8_t*) calloc(MAX_2BIT_TILES, 128);
-   IPPU.TileCache [TILE_4BIT] = (uint8_t*) calloc(MAX_4BIT_TILES, 128);
-   IPPU.TileCache [TILE_8BIT] = (uint8_t*) calloc(MAX_8BIT_TILES, 128);
+   IPPU.TileCache [TILE_2BIT] = AllocTable(MAX_2BIT_TILES * 128);
+   IPPU.TileCache [TILE_4BIT] = AllocTable(MAX_4BIT_TILES * 128);
+   IPPU.TileCache [TILE_8BIT] = AllocTable(MAX_8BIT_TILES * 128);
 
-   IPPU.TileCached [TILE_2BIT] = (uint8_t*) calloc(MAX_2BIT_TILES, 1);
-   IPPU.TileCached [TILE_4BIT] = (uint8_t*) calloc(MAX_4BIT_TILES, 1);
-   IPPU.TileCached [TILE_8BIT] = (uint8_t*) calloc(MAX_8BIT_TILES, 1);
+   IPPU.TileCached [TILE_2BIT] = AllocTable(MAX_2BIT_TILES);
+   IPPU.TileCached [TILE_4BIT] = AllocTable(MAX_4BIT_TILES);
+   IPPU.TileCached [TILE_8BIT] = AllocTable(MAX_8BIT_TILES);
 
    if (!Memory.RAM || !Memory.SRAM || !Memory.VRAM || !Memory.ROM || !Memory.BSRAM || !IPPU.TileCache [TILE_2BIT] || !IPPU.TileCache [TILE_4BIT] || !IPPU.TileCache [TILE_8BIT] || !IPPU.TileCached [TILE_2BIT] || !IPPU.TileCached [TILE_4BIT] ||  !IPPU.TileCached [TILE_8BIT])
    {
@@ -309,17 +336,17 @@ void S9xDeinitMemory(void)
    int t;
    if (Memory.RAM)
    {
-      free(Memory.RAM);
+      FreeTable(Memory.RAM);
       Memory.RAM = NULL;
    }
    if (Memory.SRAM)
    {
-      free(Memory.SRAM);
+      FreeTable(Memory.SRAM);
       Memory.SRAM = NULL;
    }
    if (Memory.VRAM)
    {
-      free(Memory.VRAM);
+      FreeTable(Memory.VRAM);
       Memory.VRAM = NULL;
    }
    if (Memory.ROM)
@@ -328,14 +355,14 @@ void S9xDeinitMemory(void)
 #ifdef DS2_RAM
       AlignedFree(ROM, PtrAdj.ROM);
 #else
-      free(Memory.ROM);
+      FreeTable(Memory.ROM);
 #endif
       Memory.ROM = NULL;
    }
 
    if (Memory.BSRAM)
    {
-      free(Memory.BSRAM);
+      FreeTable(Memory.BSRAM);
       Memory.BSRAM = NULL;
    }
 
@@ -343,12 +370,12 @@ void S9xDeinitMemory(void)
    {
       if (IPPU.TileCache[t])
       {
-         free(IPPU.TileCache[t]);
+         FreeTable(IPPU.TileCache[t]);
          IPPU.TileCache[t] = NULL;
       }
       if (IPPU.TileCached[t])
       {
-         free(IPPU.TileCached[t]);
+         FreeTable(IPPU.TileCached[t]);
          IPPU.TileCached[t] = NULL;
       }
    }
