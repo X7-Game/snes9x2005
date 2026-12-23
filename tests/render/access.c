@@ -19,13 +19,18 @@ static bool environment(unsigned cmd, void* data)
 
 /* The original reads tile maps past the end of the video memory in modes 2 and
  * 4 to 6. The SNES starts again at the beginning there, so that is what the
- * test puts behind it: both cores get their video memory from here. */
+ * test puts behind the original's memory. Behind the other core's there is
+ * something else, because it doesn't do that. */
 #define VRAM_BEYOND 0x2000
 static uint8_t video_memory[0x10000 + VRAM_BEYOND];
 
 static void mirror_vram(void)
 {
+#ifdef REFERENCE
    memcpy(Memory.VRAM + 0x10000, Memory.VRAM, VRAM_BEYOND);
+#else
+   memset(Memory.VRAM + 0x10000, 0x5a, VRAM_BEYOND);
+#endif
 }
 
 /* Starts the core with an empty cartridge. */

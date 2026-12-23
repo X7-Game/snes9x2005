@@ -975,6 +975,18 @@ static void DrawOBJS(bool OnMain, uint8_t D)
    }
 }
 
+/* A background's tile map is made of one, two or four maps of 32x32 tiles. At
+ * the end of the video memory they go on at its beginning. */
+static void FindTileMaps(uint16_t* Screens [4], uint32_t bg)
+{
+   uint32_t right = PPU.BG[bg].SCSize & 1 ? 1024 : 0;
+   uint32_t below = PPU.BG[bg].SCSize & 2 ? right + 1024 : 0;
+   int32_t i;
+
+   for (i = 0; i < 4; i++)
+      Screens [i] = (uint16_t*) Memory.VRAM + ((PPU.BG[bg].SCBase + (i & 1 ? right : 0) + (i & 2 ? below : 0)) & 0x7fff);
+}
+
 static void DrawBackgroundMosaic(uint32_t BGMode, uint32_t bg, uint8_t Z1, uint8_t Z2)
 {
    uint32_t Lines;
@@ -983,10 +995,7 @@ static void DrawBackgroundMosaic(uint32_t BGMode, uint32_t bg, uint8_t Z1, uint8
    uint32_t Y;
    int32_t m5;
    uint32_t Tile;
-   uint16_t* SC0;
-   uint16_t* SC1;
-   uint16_t* SC2;
-   uint16_t* SC3;
+   uint16_t* SC [4];
    uint8_t depths [2];
    depths[0] = Z1;
    depths[1] = Z2;
@@ -996,33 +1005,7 @@ static void DrawBackgroundMosaic(uint32_t BGMode, uint32_t bg, uint8_t Z1, uint8
    else
       BG.StartPalette = 0;
 
-   SC0 = (uint16_t*) &Memory.VRAM[PPU.BG[bg].SCBase << 1];
-
-   if (PPU.BG[bg].SCSize & 1)
-      SC1 = SC0 + 1024;
-   else
-      SC1 = SC0;
-
-   if (((uint8_t*)SC1 - Memory.VRAM) >= 0x10000)
-      SC1 -= 0x08000;
-
-
-   if (PPU.BG[bg].SCSize & 2)
-      SC2 = SC1 + 1024;
-   else
-      SC2 = SC0;
-
-   if (((uint8_t*)SC2 - Memory.VRAM) >= 0x10000)
-      SC2 -= 0x08000;
-
-
-   if (PPU.BG[bg].SCSize & 1)
-      SC3 = SC2 + 1024;
-   else
-      SC3 = SC2;
-
-   if (((uint8_t*)SC3 - Memory.VRAM) >= 0x10000)
-      SC3 -= 0x08000;
+   FindTileMaps(SC, bg);
 
    if (BG.TileSize == 16)
    {
@@ -1067,9 +1050,9 @@ static void DrawBackgroundMosaic(uint32_t BGMode, uint32_t bg, uint8_t Z1, uint8
       Rem16 = MosaicLine & 15;
 
       if (ScreenLine & 0x20)
-         b1 = SC2, b2 = SC3;
+         b1 = SC [2], b2 = SC [3];
       else
-         b1 = SC0, b2 = SC1;
+         b1 = SC [0], b2 = SC [1];
 
       b1 += (ScreenLine & 0x1f) << 5;
       b2 += (ScreenLine & 0x1f) << 5;
@@ -1361,14 +1344,18 @@ static void DrawBackgroundOffsetRows(TileMap* Map, uint16_t* const* OffsetMap, u
       const uint32_t OffsetRow = (OffsetLine & 0x1f) << 5;
       const uint16_t* s1 = OffsetMap [(OffsetLine & 0x20) ? 2 : 0] + OffsetRow;
       const uint16_t* s2 = OffsetMap [(OffsetLine & 0x20) ? 3 : 1] + OffsetRow;
-      ptrdiff_t VOffsetOffset = 32;                /* to the row after s1 */
+      const uint16_t* v1 = s1 + 32;                /* the row after that */
+      const uint16_t* v2 = s2 + 32;
       uint32_t OtherLines = LinesWithSameOffsets(2, Y);
 
       Lines = LinesWithSameOffsets(bg, Y);
       if (Lines > OtherLines)
          Lines = OtherLines;
       if ((OffsetLine & 0x1f) == 0x1f)
-         VOffsetOffset = ((OffsetLine & 0x20) ? OffsetMap [0] - OffsetMap [2] : OffsetMap [2] - OffsetMap [0]) - 0x1f * 32;
+      {
+         v1 = OffsetMap [(OffsetLine & 0x20) ? 0 : 2];
+         v2 = OffsetMap [(OffsetLine & 0x20) ? 1 : 3];
+      }
 
       for (Clip = 0; Clip < ClipCount; Clip++)
       {
@@ -1392,8 +1379,7 @@ static void DrawBackgroundOffsetRows(TileMap* Map, uint16_t* const* OffsetMap, u
                /* All subsequent offset tile data is shifted left by one,
                 * hence the - 1 below. */
                uint32_t Column = ((HOff + X - 1) & OffsetMask) >> 3;
-               const uint16_t* s0 = (Column > 31 ? s2 : s1) + (Column & 0x1f);
-               uint32_t HCellOffset = *s0;
+               uint32_t HCellOffset = (Column > 31 ? s2 : s1) [Column & 0x1f];
 
                if (BGMode == 4)
                {
@@ -1407,7 +1393,7 @@ static void DrawBackgroundOffsetRows(TileMap* Map, uint16_t* const* OffsetMap, u
                }
                else
                {
-                  uint32_t VCellOffset = s0 [VOffsetOffset];
+                  uint32_t VCellOffset = (Column > 31 ? v2 : v1) [Column & 0x1f];
                   if (VCellOffset & OffsetEnableMask)
                      TileVOffset = VCellOffset + 1;
                   /* MKendora Strike Gunner fix */
@@ -1445,87 +1431,34 @@ static void DrawBackgroundOffsetRows(TileMap* Map, uint16_t* const* OffsetMap, u
 static void DrawBackgroundOffset(uint32_t BGMode, uint32_t bg, uint8_t Z1, uint8_t Z2)
 {
    uint32_t Tile;
-   uint16_t* SC0;
-   uint16_t* SC1;
-   uint16_t* SC2;
-   uint16_t* SC3;
-   uint16_t* BPS0;
-   uint16_t* BPS1;
-   uint16_t* BPS2;
-   uint16_t* BPS3;
+   uint16_t* SC [4];
+   uint16_t* BPS [4];
    uint32_t Width;
    uint32_t Y;
    int32_t OffsetEnableMask;
    static const int32_t Lines = 1;
    int32_t OffsetMask;
    int32_t OffsetShift;
-   int32_t VOffsetOffset = BGMode == 4 ? 0 : 32;
    uint8_t depths [2];
 
    depths[0] = Z1;
    depths[1] = Z2;
    BG.StartPalette = 0;
-   BPS0 = (uint16_t*) &Memory.VRAM[PPU.BG[2].SCBase << 1];
+   FindTileMaps(BPS, 2);
 
-   if (PPU.BG[2].SCSize & 1)
-      BPS1 = BPS0 + 1024;
-   else
-      BPS1 = BPS0;
-
-   if (PPU.BG[2].SCSize & 2)
-      BPS2 = BPS1 + 1024;
-   else
-      BPS2 = BPS0;
-
-   if (PPU.BG[2].SCSize & 1)
-      BPS3 = BPS2 + 1024;
-   else
-      BPS3 = BPS2;
-
-   SC0 = (uint16_t*) &Memory.VRAM[PPU.BG[bg].SCBase << 1];
-
-   if (PPU.BG[bg].SCSize & 1)
-      SC1 = SC0 + 1024;
-   else
-      SC1 = SC0;
-
-   if (((uint8_t*)SC1 - Memory.VRAM) >= 0x10000)
-      SC1 -= 0x08000;
-
-
-   if (PPU.BG[bg].SCSize & 2)
-      SC2 = SC1 + 1024;
-   else
-      SC2 = SC0;
-
-   if (((uint8_t*)SC2 - Memory.VRAM) >= 0x10000)
-      SC2 -= 0x08000;
-
-
-   if (PPU.BG[bg].SCSize & 1)
-      SC3 = SC2 + 1024;
-   else
-      SC3 = SC2;
-
-   if (((uint8_t*)SC3 - Memory.VRAM) >= 0x10000)
-      SC3 -= 0x08000;
+   FindTileMaps(SC, bg);
 
 #ifdef TILE_ROWS
    if (DrawTileRowPtr)
    {
-      uint16_t* OffsetMap [4];
       TileMap Map;
-      OffsetMap [0] = BPS0;
-      OffsetMap [1] = BPS1;
-      OffsetMap [2] = BPS2;
-      OffsetMap [3] = BPS3;
-      Map.Screens [0] = SC0;
-      Map.Screens [1] = SC1;
-      Map.Screens [2] = SC2;
-      Map.Screens [3] = SC3;
+      Map.Screens [0] = SC [0];
+      Map.Screens [1] = SC [1];
+      Map.Screens [2] = SC [2];
+      Map.Screens [3] = SC [3];
       Map.Depths = depths;
       Map.RowMap = NULL;
-      DrawBackgroundOffsetRows(&Map, OffsetMap, BGMode, bg);
+      DrawBackgroundOffsetRows(&Map, BPS, BGMode, bg);
       return;
    }
 #endif
@@ -1554,28 +1487,29 @@ static void DrawBackgroundOffset(uint32_t BGMode, uint32_t bg, uint8_t Z1, uint8
       uint16_t* s0;
       uint16_t* s1;
       uint16_t* s2;
+      uint16_t* v1;
+      uint16_t* v2;
       int32_t clipcount;
       int32_t clip;
 
       if (ScreenLine & 0x20)
-         s1 = BPS2, s2 = BPS3;
+         s1 = BPS [2], s2 = BPS [3];
       else
-         s1 = BPS0, s2 = BPS1;
+         s1 = BPS [0], s2 = BPS [1];
 
       s1 += (ScreenLine & 0x1f) << 5;
       s2 += (ScreenLine & 0x1f) << 5;
 
-      if (BGMode != 4)
+      /* The row after that has the vertical offsets, but for mode 4 */
+      if ((ScreenLine & 0x1f) == 0x1f)
       {
-         if ((ScreenLine & 0x1f) == 0x1f)
-         {
-            if (ScreenLine & 0x20)
-               VOffsetOffset = BPS0 - BPS2 - 0x1f * 32;
-            else
-               VOffsetOffset = BPS2 - BPS0 - 0x1f * 32;
-         }
-         else
-            VOffsetOffset = 32;
+         v1 = BPS [(ScreenLine & 0x20) ? 0 : 2];
+         v2 = BPS [(ScreenLine & 0x20) ? 1 : 3];
+      }
+      else
+      {
+         v1 = s1 + 32;
+         v2 = s2 + 32;
       }
 
       clipcount = GFX.pCurrentClip->Count [bg];
@@ -1664,7 +1598,7 @@ static void DrawBackgroundOffset(uint32_t BGMode, uint32_t bg, uint8_t Z1, uint8
                }
                else
                {
-                  VCellOffset = READ_2BYTES(s0 + VOffsetOffset);
+                  VCellOffset = READ_2BYTES((Quot2 > 31 ? v2 : v1) + (Quot2 & 0x1f));
                   if ((VCellOffset & OffsetEnableMask))
                      VOffset = VCellOffset + 1;
                   else
@@ -1693,9 +1627,9 @@ static void DrawBackgroundOffset(uint32_t BGMode, uint32_t bg, uint8_t Z1, uint8
             }
 
             if (ScreenLine & 0x20)
-               b1 = SC2, b2 = SC3;
+               b1 = SC [2], b2 = SC [3];
             else
-               b1 = SC0, b2 = SC1;
+               b1 = SC [0], b2 = SC [1];
 
             b1 += (ScreenLine & 0x1f) << 5;
             b2 += (ScreenLine & 0x1f) << 5;
@@ -1761,10 +1695,7 @@ static void DrawBackgroundOffset(uint32_t BGMode, uint32_t bg, uint8_t Z1, uint8
 static void DrawBackgroundMode5(uint32_t bg, uint8_t Z1, uint8_t Z2)
 {
    uint32_t Tile;
-   uint16_t* SC0;
-   uint16_t* SC1;
-   uint16_t* SC2;
-   uint16_t* SC3;
+   uint16_t* SC [4];
    uint32_t Width;
    int32_t Lines;
    int32_t VOffsetShift;
@@ -1783,31 +1714,7 @@ static void DrawBackgroundMode5(uint32_t bg, uint8_t Z1, uint8_t Z2)
    depths[1]       = Z2;
    BG.StartPalette = 0;
 
-   SC0 = (uint16_t*) &Memory.VRAM[PPU.BG[bg].SCBase << 1];
-
-   if ((PPU.BG[bg].SCSize & 1))
-      SC1 = SC0 + 1024;
-   else
-      SC1 = SC0;
-
-   if ((SC1 - (uint16_t*)Memory.VRAM) > 0x10000)
-      SC1 = (uint16_t*)&Memory.VRAM[(((uint8_t*)SC1) - Memory.VRAM) % 0x10000];
-
-   if ((PPU.BG[bg].SCSize & 2))
-      SC2 = SC1 + 1024;
-   else
-      SC2 = SC0;
-
-   if (((uint8_t*)SC2 - Memory.VRAM) >= 0x10000)
-      SC2 -= 0x08000;
-
-   if ((PPU.BG[bg].SCSize & 1))
-      SC3 = SC2 + 1024;
-   else
-      SC3 = SC2;
-
-   if (((uint8_t*)SC3 - Memory.VRAM) >= 0x10000)
-      SC3 -= 0x08000;
+   FindTileMaps(SC, bg);
 
    if (BG.TileSize == 16)
       VOffsetShift = 4;
@@ -1852,9 +1759,9 @@ static void DrawBackgroundMode5(uint32_t bg, uint8_t Z1, uint8_t Z2)
       }
 
       if (ScreenLine & 0x20)
-         b1 = SC2, b2 = SC3;
+         b1 = SC [2], b2 = SC [3];
       else
-         b1 = SC0, b2 = SC1;
+         b1 = SC [0], b2 = SC [1];
 
       b1 += (ScreenLine & 0x1f) << 5;
       b2 += (ScreenLine & 0x1f) << 5;
@@ -2014,10 +1921,7 @@ static void DrawBackgroundMode5(uint32_t bg, uint8_t Z1, uint8_t Z2)
 static void DrawBackground(uint32_t BGMode, uint32_t bg, uint8_t Z1, uint8_t Z2)
 {
    uint32_t Tile;
-   uint16_t* SC0;
-   uint16_t* SC1;
-   uint16_t* SC2;
-   uint16_t* SC3;
+   uint16_t* SC [4];
    uint32_t Width;
    uint8_t depths[2];
    uint32_t Y;
@@ -2063,40 +1967,16 @@ static void DrawBackground(uint32_t BGMode, uint32_t bg, uint8_t Z1, uint8_t Z2)
    else
       BG.StartPalette = 0;
 
-   SC0 = (uint16_t*) &Memory.VRAM[PPU.BG[bg].SCBase << 1];
-
-   if (PPU.BG[bg].SCSize & 1)
-      SC1 = SC0 + 1024;
-   else
-      SC1 = SC0;
-
-   if (SC1 >= (uint16_t*)(Memory.VRAM + 0x10000))
-      SC1 = (uint16_t*)&Memory.VRAM[((uint8_t*)SC1 - &Memory.VRAM[0]) % 0x10000];
-
-   if (PPU.BG[bg].SCSize & 2)
-      SC2 = SC1 + 1024;
-   else
-      SC2 = SC0;
-
-   if (((uint8_t*)SC2 - Memory.VRAM) >= 0x10000)
-      SC2 -= 0x08000;
-
-   if (PPU.BG[bg].SCSize & 1)
-      SC3 = SC2 + 1024;
-   else
-      SC3 = SC2;
-
-   if (((uint8_t*)SC3 - Memory.VRAM) >= 0x10000)
-      SC3 -= 0x08000;
+   FindTileMaps(SC, bg);
 
 #ifdef TILE_ROWS
    if (DrawTileRowPtr)
    {
       TileMap Map;
-      Map.Screens [0] = SC0;
-      Map.Screens [1] = SC1;
-      Map.Screens [2] = SC2;
-      Map.Screens [3] = SC3;
+      Map.Screens [0] = SC [0];
+      Map.Screens [1] = SC [1];
+      Map.Screens [2] = SC [2];
+      Map.Screens [3] = SC [3];
       Map.Depths = depths;
       Map.RowMap = NULL;
       DrawBackgroundRows(&Map, bg);
@@ -2150,9 +2030,9 @@ static void DrawBackground(uint32_t BGMode, uint32_t bg, uint8_t Z1, uint8_t Z2)
       }
 
       if (ScreenLine & 0x20)
-         b1 = SC2, b2 = SC3;
+         b1 = SC [2], b2 = SC [3];
       else
-         b1 = SC0, b2 = SC1;
+         b1 = SC [0], b2 = SC [1];
 
       b1 += (ScreenLine & 0x1f) << 5;
       b2 += (ScreenLine & 0x1f) << 5;
