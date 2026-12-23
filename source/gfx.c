@@ -385,6 +385,74 @@ void S9xBuildDirectColourMaps(void)
    IPPU.DirectColourMapsNeedRebuild = false;
 }
 
+/* The colours that have changed while lines were waiting to be drawn, except for
+ * colour 0, which is only for the backdrop and in GFX.LineBackColour. Colour
+ * Index is Colour from line Line on. Palettes [0] is what the colours were
+ * before change number ColoursDone; those before it are in there.
+ *
+ * Games fade a colour from line to line for a sunset or for water, and before
+ * this there was a piece of the picture to draw for each of these lines. */
+#define COLOUR_CHANGES 1024
+static struct
+{
+   uint8_t  Line;
+   uint8_t  Index;
+   uint16_t Colour;
+} ColourChange [COLOUR_CHANGES];
+static uint32_t ColourChanges;
+static uint32_t ColoursDone;
+static uint16_t Palettes [UPDATE_SCREEN_BAND][256];
+static uint32_t LastPalette;     /* the band's last one, if it had several */
+
+/* Colour Index is about to change. The lines so far have the old one. */
+void S9xKeepColours(uint8_t Index, uint16_t Colour)
+{
+   if (Index)
+   {
+      const uint32_t n = ColourChanges;
+
+      if (n && ColourChange [n - 1].Index == Index && ColourChange [n - 1].Line == IPPU.CurrentLine)
+         ColourChange [n - 1].Colour = Colour;    /* its other half */
+      else if (n == COLOUR_CHANGES)
+      {
+         S9xUpdateScreen();
+         return;
+      }
+      else
+      {
+         if (!n)
+            memcpy(Palettes [0], IPPU.ScreenColors, sizeof(Palettes [0]));
+         ColourChange [n].Line = IPPU.CurrentLine;
+         ColourChange [n].Index = Index;
+         ColourChange [n].Colour = Colour;
+         ColourChanges = n + 1;
+      }
+   }
+   KEEP_LINES();
+}
+
+/* Makes GFX.Colours those of line Line. Returns the first line after it that has
+ * others, if there is one. */
+static uint32_t SetLineColours(uint32_t Line)
+{
+   GFX.ColourStep = 0;
+   if (ColoursDone < ColourChanges)
+   {
+      if (LastPalette)
+         memcpy(Palettes [0], Palettes [LastPalette], sizeof(Palettes [0]));
+      for (; ColoursDone < ColourChanges && ColourChange [ColoursDone].Line <= Line; ColoursDone++)
+         Palettes [0][ColourChange [ColoursDone].Index] = ColourChange [ColoursDone].Colour;
+   }
+   LastPalette = 0;
+   if (ColoursDone == ColourChanges)
+   {
+      GFX.Colours = GFX.RowColours = IPPU.ScreenColors;
+      return ~0u;
+   }
+   GFX.Colours = GFX.RowColours = Palettes [0];
+   return ColourChange [ColoursDone].Line;
+}
+
 void S9xStartScreenRefresh(void)
 {
    if (IPPU.RenderThisFrame)
@@ -857,6 +925,9 @@ static void GetOBJWindows(const ClipData* Clip, OBJWindow Windows [7])
    }
 }
 
+/* What is drawn next begins at row y */
+#define SET_ROW_COLOURS(y) (GFX.RowColours = GFX.Colours + ((y) - GFX.StartY) * GFX.ColourStep)
+
 /* One sprite's tiles, on Count lines from the one at Offset on. Line is which of
  * the sprite's lines comes first; all of them are in the same row of tiles. No
  * more than MaxTiles tiles are drawn. */
@@ -1029,7 +1100,10 @@ static void DrawOBJS(bool OnMain, uint8_t D)
                  && Next [i + n]->Line == (PPU.OBJ[S].VFlip ? Line - n : Line + n); n++)
                Next [i + n]++;
             if (Tiles > 0)
+            {
+               SET_ROW_COLOURS((Y + i) << GFX.TwoRows);
                DrawOBJTiles(S, Line, n, Offset + i * Pitch, Tiles, Windows);
+            }
          }
       }
    }
@@ -1344,8 +1418,10 @@ static void DrawTileMap(TileMap* Map, uint32_t VOffset, uint32_t HOffset, uint32
          SetTileMask(s->Mask, 0, End & 7);
          s++;
       }
+      SET_ROW_COLOURS(Y);
       (*DrawTileRowPtr)(Span, s - Span, Offset, StartLine << 3, LineCount, Map->Depths);
 
+      Y += LineCount;
       MapLine += LineCount;
       Offset += LineCount * GFX.PPL;
       Lines -= LineCount;
@@ -2301,7 +2377,7 @@ static void DrawBackground(uint32_t BGMode, uint32_t bg, uint8_t Z1, uint8_t Z2)
     uint32_t Left = 0; \
     uint32_t Right = 256; \
     uint32_t ClipCount; \
-    uint16_t* ScreenColors = IPPU.ScreenColors; \
+    uint16_t* ScreenColors = GFX.Colours; \
     uint8_t* VRAM1; \
     uint32_t Line; \
     uint8_t* Depth; \
@@ -2456,15 +2532,17 @@ static void DrawMode7Background(int32_t bg, int Math)
    const bool RowWindows = HiddenLayers [Screen] >> bg & 1;
    const ClipData* pClip = GFX.pCurrentClip;
    const SLineMatrixData* l = &LineMatrixData [GFX.StartY];
+   uint32_t ColourStep = GFX.ColourStep;
    Mode7Line m;
    uint32_t Line;
 
-   m.Colours = IPPU.ScreenColors;
+   m.Colours = GFX.Colours;
    if (GFX.r2130 & 1)
    {
       if (IPPU.DirectColourMapsNeedRebuild)
          S9xBuildDirectColourMaps();
       m.Colours = DirectColourMaps [0];
+      ColourStep = 0;
    }
    m.PriorityMask = GFX.Mode7PriorityMask;
    m.Depths [0] = Mode7Depths [0];
@@ -2472,7 +2550,7 @@ static void DrawMode7Background(int32_t bg, int Math)
    m.Repeat = PPU.Mode7Repeat;
    m.OutsideStep = PPU.Mode7HFlip ? -1 : 1;
 
-   for (Line = GFX.StartY; Line <= GFX.EndY; Line++, l++)
+   for (Line = GFX.StartY; Line <= GFX.EndY; Line++, l++, m.Colours += ColourStep)
    {
       int32_t HOffset = MODE7_SIGNED(LineData [Line].BG[0].HOffset);
       int32_t VOffset = MODE7_SIGNED(LineData [Line].BG[0].VOffset);
@@ -2558,7 +2636,7 @@ static void DrawBGMode7Background16Sub1_2(uint8_t * Screen, int32_t bg)
         ScreenColors = DirectColourMaps [0]; \
     } \
     else \
-        ScreenColors = IPPU.ScreenColors; \
+        ScreenColors = GFX.Colours; \
     \
     ClipCount = GFX.pCurrentClip->Count [bg]; \
     \
@@ -3102,6 +3180,27 @@ static void SetBandWindows(void)
             HiddenLayers [c] |= 1 << w;
       }
    }
+}
+
+/* The colours of rows GFX.StartY to GFX.EndY. Next is the first line that has
+ * others than row StartY. */
+static void SetBandColours(uint32_t Next)
+{
+   uint32_t Line = GFX.StartY;
+   uint16_t* Palette = Palettes [0];
+
+   /* two rows for a line: UpdateInBands ends the band there */
+   if (GFX.TwoRows || Next > GFX.EndY)
+      return;
+   while (++Line <= GFX.EndY)
+   {
+      Palette += 256;
+      LastPalette++;
+      memcpy(Palette, Palette - 256, sizeof(Palettes [0]));
+      for (; ColoursDone < ColourChanges && ColourChange [ColoursDone].Line == Line; ColoursDone++)
+         Palette [ColourChange [ColoursDone].Index] = ColourChange [ColoursDone].Colour;
+   }
+   GFX.ColourStep = 256;
 }
 
 /* All depths are below this. A pixel with this bit in its depth looks as if
@@ -3996,7 +4095,7 @@ static void DrawBandWithMath(void)
  * however many there are at a time, which is what a game that writes to PPU
  * registers in the middle of a frame relies on. What changes on many lines in
  * many games, RenderLine takes down for each line: scrolling, mode 7's matrix,
- * two colours and the windows. */
+ * two colours and the windows. S9xKeepColours does it for the other colours. */
 static void UpdateInBands(void)
 {
    const uint32_t StartY = GFX.StartY;
@@ -4007,7 +4106,7 @@ static void UpdateInBands(void)
    uint8_t* const SubZBuffer = GFX.SubZBuffer;
    const bool Math = !PPU.ForcedBlanking && ADD_OR_SUB_ON_ANYTHING && (GFX.r2130 & 0x30) != 0x30;
    uint32_t RowColours [UPDATE_SCREEN_BAND];
-   uint32_t y, i, LastRow;
+   uint32_t y, i, LastRow, NextColours;
 
    GFX.HiRes = PPU.BGMode == 5 || PPU.BGMode == 6;
    GFX.TwoRows = GFX.HiRes && IPPU.Interlace;
@@ -4021,7 +4120,11 @@ static void UpdateInBands(void)
       /* from here on, these are rows */
       GFX.StartY = y;
       GFX.EndY = LastRow - y < UPDATE_SCREEN_BAND ? LastRow : y + UPDATE_SCREEN_BAND - 1;
+      NextColours = SetLineColours(y >> GFX.TwoRows);
+      if (GFX.TwoRows && NextColours <= GFX.EndY >> 1)
+         GFX.EndY = (NextColours << 1) - 1;
       SetBandWindows();
+      SetBandColours(NextColours);
 
       if (GFX.TwoRows)
       {
@@ -4136,7 +4239,10 @@ void S9xUpdateScreen(void)
       GFX.FixedColourMask = 0;
       for (y = GFX.StartY; y <= EndY; y = end + 1)
       {
-         for (end = y; end < EndY && GFX.LineFixedColour [end + 1] == GFX.LineFixedColour [y]
+         const uint32_t NextColours = SetLineColours(y);
+
+         for (end = y; end < EndY && end + 1 < NextColours
+              && GFX.LineFixedColour [end + 1] == GFX.LineFixedColour [y]
               && GFX.LineBackColour [end + 1] == GFX.LineBackColour [y]
               && (!ClipDepends || GFX.LineWindow [end + 1] == GFX.LineWindow [y]); end++)
             ;
@@ -4156,6 +4262,9 @@ void S9xUpdateScreen(void)
       IPPU.ScreenColors [0] = Colour0;
    }
 
+   /* The lines after these have the colours as they are now (S9xUpdateKeptLines
+    * goes up to the last change) */
+   ColourChanges = ColoursDone = LastPalette = 0;
    IPPU.PreviousLine = IPPU.CurrentLine;
 }
 

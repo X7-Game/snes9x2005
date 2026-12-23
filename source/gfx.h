@@ -68,6 +68,14 @@ typedef struct
    /* What the windows leave of each row of a band, on the main screen and on
     * the sub-screen: row y's are RowClips [y % UPDATE_SCREEN_BAND] */
    const ClipData* RowClips [UPDATE_SCREEN_BAND];
+
+   /* The colours of row StartY. The next row has its own at Colours +
+    * ColourStep, and so on: that is 0 if all rows being drawn have the same.
+    * The renderers begin with RowColours, those of the first row that they are
+    * to draw: see SET_ROW_COLOURS. */
+   uint16_t*   Colours;
+   uint16_t*   RowColours;
+   uint32_t    ColourStep;
    uint32_t    Pitch;
 
    int32_t     Delta;

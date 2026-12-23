@@ -205,6 +205,7 @@ typedef struct
 
 void S9xUpdateScreen(void);
 void S9xUpdateKeptLines(void);
+void S9xKeepColours(uint8_t Index, uint16_t Colour);
 void S9xResetPPU(void);
 void S9xSoftResetPPU(void);
 void S9xFixColourBrightness(void);
@@ -254,9 +255,10 @@ static INLINE void FLUSH_REDRAW(void)
       S9xUpdateScreen();
 }
 
-/* The fixed colour, colour 0 and the windows' positions change without
+/* The fixed colour, all other colours and the windows' positions change without
  * FLUSH_REDRAW(), as the lines before the change have their own in
- * GFX.LineFixedColour, LineBackColour and LineWindow. But some other things
+ * GFX.LineFixedColour, LineBackColour and LineWindow, or S9xKeepColours takes
+ * the change down. But some other things
  * also change without it, and then the lines since the last FLUSH_REDRAW() are
  * drawn with the new value. So that these stay the same lines, KEEP_LINES() is
  * there instead of the FLUSH_REDRAW() for the first ones: the lines so far are
@@ -450,39 +452,37 @@ static INLINE void REGISTER_2119_linear(uint8_t Byte)
       PPU.VMA.Address += PPU.VMA.Increment;
 }
 
+/* Colour PPU.CGADD has a new value in PPU.CGDATA */
+static INLINE void CHANGE_COLOUR(void)
+{
+   const uint8_t n = PPU.CGADD;
+
+   IPPU.ColorsChanged = true;
+   IPPU.Red [n] = IPPU.XB [PPU.CGDATA [n] & 0x1f];
+   IPPU.Green [n] = IPPU.XB [(PPU.CGDATA [n] >> 5) & 0x1f];
+   IPPU.Blue [n] = IPPU.XB [(PPU.CGDATA [n] >> 10) & 0x1f];
+   if (IPPU.PreviousLine != IPPU.CurrentLine)
+      S9xKeepColours(n, (uint16_t) BUILD_PIXEL(IPPU.Red [n], IPPU.Green [n], IPPU.Blue [n]));
+   IPPU.ScreenColors [n] = (uint16_t) BUILD_PIXEL(IPPU.Red [n], IPPU.Green [n], IPPU.Blue [n]);
+}
+
 static INLINE void REGISTER_2122(uint8_t Byte)
 {
-   /* Colour 0 is only for the backdrop. The lines before this one have it in
-    * GFX.LineBackColour. */
    if (PPU.CGFLIP)
    {
       if ((Byte & 0x7f) != (PPU.CGDATA[PPU.CGADD] >> 8))
       {
-         if (PPU.CGADD)
-            FLUSH_REDRAW();
-         else
-            KEEP_LINES();
          PPU.CGDATA[PPU.CGADD] &= 0x00FF;
          PPU.CGDATA[PPU.CGADD] |= (Byte & 0x7f) << 8;
-         IPPU.ColorsChanged = true;
-         IPPU.Blue [PPU.CGADD] = IPPU.XB [(Byte >> 2) & 0x1f];
-         IPPU.Green [PPU.CGADD] = IPPU.XB [(PPU.CGDATA[PPU.CGADD] >> 5) & 0x1f];
-         IPPU.ScreenColors [PPU.CGADD] = (uint16_t) BUILD_PIXEL(IPPU.Red [PPU.CGADD], IPPU.Green [PPU.CGADD], IPPU.Blue [PPU.CGADD]);
+         CHANGE_COLOUR();
       }
       PPU.CGADD++;
    }
    else if (Byte != (uint8_t)(PPU.CGDATA[PPU.CGADD] & 0xff))
    {
-      if (PPU.CGADD)
-         FLUSH_REDRAW();
-      else
-         KEEP_LINES();
       PPU.CGDATA[PPU.CGADD] &= 0x7F00;
       PPU.CGDATA[PPU.CGADD] |= Byte;
-      IPPU.ColorsChanged = true;
-      IPPU.Red [PPU.CGADD] = IPPU.XB [Byte & 0x1f];
-      IPPU.Green [PPU.CGADD] = IPPU.XB [(PPU.CGDATA[PPU.CGADD] >> 5) & 0x1f];
-      IPPU.ScreenColors [PPU.CGADD] = (uint16_t) BUILD_PIXEL(IPPU.Red [PPU.CGADD], IPPU.Green [PPU.CGADD], IPPU.Blue [PPU.CGADD]);
+      CHANGE_COLOUR();
    }
    PPU.CGFLIP = !PPU.CGFLIP;
 }

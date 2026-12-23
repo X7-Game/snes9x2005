@@ -312,8 +312,9 @@ TILE_INLINE void DrawLine8(const int kind, uint32_t p0, uint32_t p1, uint16_t* s
 }
 
 /* LineCount lines of one tile: bp is the first one in the tile cache. m0 and
- * m1 mask the left and right 4 pixels. */
-TILE_INLINE void DrawTileLines(const int kind, uint32_t Tile, const uint8_t* bp, uint16_t* sp, uint8_t* dp, uint32_t LineCount, const uint16_t* pal, uint32_t z1, uint32_t z2, uint32_t m0, uint32_t m1, const TileMath* m)
+ * m1 mask the left and right 4 pixels. PalStep is from a line's colours to the
+ * next one's. */
+TILE_INLINE void DrawTileLines(const int kind, uint32_t Tile, const uint8_t* bp, uint16_t* sp, uint8_t* dp, uint32_t LineCount, const uint16_t* pal, const uint32_t PalStep, uint32_t z1, uint32_t z2, uint32_t m0, uint32_t m1, const TileMath* m)
 {
    uint32_t ppl = GFX.PPL;
    int32_t step = (Tile & V_FLIP) ? -8 : 8;
@@ -324,7 +325,7 @@ TILE_INLINE void DrawTileLines(const int kind, uint32_t Tile, const uint8_t* bp,
          DrawLine8(kind, LOADW(bp) & m0, LOADW(bp + 4) & m1, sp, dp, pal, z1, z2, m);
          if (--LineCount == 0)
             return;
-         bp += step, sp += ppl, dp += ppl;
+         bp += step, sp += ppl, dp += ppl, pal += PalStep;
       }
    else
       for (;;)
@@ -332,12 +333,17 @@ TILE_INLINE void DrawTileLines(const int kind, uint32_t Tile, const uint8_t* bp,
          DrawLine8(kind, SWAP4(LOADW(bp + 4)) & m0, SWAP4(LOADW(bp)) & m1, sp, dp, pal, z1, z2, m);
          if (--LineCount == 0)
             return;
-         bp += step, sp += ppl, dp += ppl;
+         bp += step, sp += ppl, dp += ppl, pal += PalStep;
       }
 }
 
+/* Hardly any game has more than one palette for the lines that are drawn
+ * together, so all that comes from here on is there twice: once for these, and
+ * once without the step (0, so that the compiler knows it). */
+#define PALETTE_LINES 256
+
 /* one tile, for DrawTilePtr and DrawClippedTilePtr */
-TILE_INLINE void DrawOneTile(const int kind, uint32_t Tile, int32_t Offset, uint32_t StartLine, uint32_t LineCount, uint32_t m0, uint32_t m1)
+TILE_INLINE void DrawOneTile(const int kind, const uint32_t PalStep, uint32_t Tile, int32_t Offset, uint32_t StartLine, uint32_t LineCount, uint32_t m0, uint32_t m1)
 {
    TILE_PREAMBLE_VARS();
    uint8_t* depth;
@@ -348,7 +354,7 @@ TILE_INLINE void DrawOneTile(const int kind, uint32_t Tile, int32_t Offset, uint
    TILE_PREAMBLE_CODE();
    depth = GetTileMath(kind, &m);
    DrawTileLines(kind, Tile, pCache + ((Tile & V_FLIP) ? 56 - StartLine : StartLine),
-                 (uint16_t*) GFX.S + Offset, depth + Offset, LineCount, ScreenColors,
+                 (uint16_t*) GFX.S + Offset, depth + Offset, LineCount, ScreenColors, PalStep,
                  ZTEST(GFX.Z1), X4(GFX.Z2), m0, m1, &m);
 }
 
@@ -367,13 +373,14 @@ TILE_INLINE void DrawWideTile(const bool TwoRows, uint32_t Tile, int32_t Offset,
    const uint32_t z2 = X4(GFX.Z2);
    const uint32_t next = GFX.RealPitch >> 1;
    const uint32_t line = GFX.PPL << GFX.TwoRows;
+   const uint32_t PalStep = BG.DirectColourMode ? 0 : GFX.ColourStep;
    (void) l;
    if (!LineCount)
       return;
    TILE_PREAMBLE_CODE();
    bp = pCache + ((Tile & V_FLIP) ? 56 - StartLine : StartLine);
 
-   for (; LineCount; LineCount--, bp += (Tile & V_FLIP) ? -8 : 8, sp += line, dp += line)
+   for (; LineCount; LineCount--, bp += (Tile & V_FLIP) ? -8 : 8, sp += line, dp += line, ScreenColors += PalStep)
    {
       uint32_t p0 = LOADW(bp), p1 = LOADW(bp + 4);
 
@@ -418,7 +425,7 @@ WIDE_TILE_FUNCTIONS(x2x2, true)
 /* Tiles side by side, from the pixel at Offset on: LineCount lines of each,
  * from line StartLine / 8. A tile's priority bit picks its depth from
  * Depths. */
-TILE_INLINE void DrawTileRow(const int kind, const TileSpan* Span, uint32_t SpanCount, int32_t Offset, uint32_t StartLine, uint32_t LineCount, const uint8_t* Depths)
+TILE_INLINE void DrawTileRow(const int kind, const uint32_t PalStep, const TileSpan* Span, uint32_t SpanCount, int32_t Offset, uint32_t StartLine, uint32_t LineCount, const uint8_t* Depths)
 {
    uint8_t* buffer = BG.Buffer;
    uint8_t* buffered = BG.Buffered;
@@ -441,7 +448,7 @@ TILE_INLINE void DrawTileRow(const int kind, const TileSpan* Span, uint32_t Span
       palshift = 8;
    }
    else
-      colours = &IPPU.ScreenColors[BG.StartPalette];
+      colours = &GFX.RowColours[BG.StartPalette];
    dp = GetTileMath(kind, &m) + Offset;
    z[0] = X4(Depths[0]);
    z[1] = X4(Depths[1]);
@@ -470,7 +477,7 @@ TILE_INLINE void DrawTileRow(const int kind, const TileSpan* Span, uint32_t Span
          }
          bp += (Tile & V_FLIP) ? 56 - StartLine : StartLine;
          z2 = z[(Tile >> 13) & 1];
-         DrawTileLines(kind, Tile, bp, sp, dp, LineCount, colours + (((Tile >> 10) & palmask) << palshift),
+         DrawTileLines(kind, Tile, bp, sp, dp, LineCount, colours + (((Tile >> 10) & palmask) << palshift), PalStep,
                        z2 + 0x7f7f7f7fu, z2, m0, m1, &m);
       }
    }
@@ -565,20 +572,32 @@ TILE_INLINE void DrawMode7Line(const int kind, const Mode7Line* l, uint32_t Line
    }
 }
 
+/* direct colour (of a background in modes 3 and 4) has no palette */
+#define PALETTE_STEP (LineCount > 1 && GFX.ColourStep && !BG.DirectColourMode)
+
 #define TILE_FUNCTIONS(NAME, KIND) \
 void DrawTile16##NAME(uint32_t Tile, int32_t Offset, uint32_t StartLine, uint32_t LineCount) \
 { \
-   DrawOneTile(KIND, Tile, Offset, StartLine, LineCount, ~0u, ~0u); \
+   if (TILE_UNLIKELY(PALETTE_STEP)) \
+      DrawOneTile(KIND, PALETTE_LINES, Tile, Offset, StartLine, LineCount, ~0u, ~0u); \
+   else \
+      DrawOneTile(KIND, 0, Tile, Offset, StartLine, LineCount, ~0u, ~0u); \
 } \
 void DrawClippedTile16##NAME(uint32_t Tile, int32_t Offset, uint32_t StartPixel, uint32_t Width, uint32_t StartLine, uint32_t LineCount) \
 { \
    TILE_CLIP_PREAMBLE_VARS(); \
    TILE_CLIP_PREAMBLE_CODE(); \
-   DrawOneTile(KIND, Tile, Offset, StartLine, LineCount, d1, d2); \
+   if (TILE_UNLIKELY(PALETTE_STEP)) \
+      DrawOneTile(KIND, PALETTE_LINES, Tile, Offset, StartLine, LineCount, d1, d2); \
+   else \
+      DrawOneTile(KIND, 0, Tile, Offset, StartLine, LineCount, d1, d2); \
 } \
 void DrawTileRow16##NAME(const TileSpan* Spans, uint32_t SpanCount, int32_t Offset, uint32_t StartLine, uint32_t LineCount, const uint8_t* Depths) \
 { \
-   DrawTileRow(KIND, Spans, SpanCount, Offset, StartLine, LineCount, Depths); \
+   if (TILE_UNLIKELY(PALETTE_STEP)) \
+      DrawTileRow(KIND, PALETTE_LINES, Spans, SpanCount, Offset, StartLine, LineCount, Depths); \
+   else \
+      DrawTileRow(KIND, 0, Spans, SpanCount, Offset, StartLine, LineCount, Depths); \
 }
 
 TILE_FUNCTIONS(, TILE_PLAIN)

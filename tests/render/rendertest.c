@@ -320,8 +320,8 @@ enum { EV_SCROLL, EV_SCROLL_ALL, EV_WINDOW, EV_MATH, EV_LAYERS, EV_MODE7, EV_MOD
 static void make_frame(uint32_t number, int only_mode)
 {
    uint8_t each[EVENTS];
-   uint32_t i, y, small;
-   uint8_t m, setini;
+   uint32_t i, y, small, colours, few;
+   uint8_t m, setini, first_colour;
    bool move;
 
    rng_state = number * 0x2545f491u + 0x1234567u;
@@ -333,6 +333,9 @@ static void make_frame(uint32_t number, int only_mode)
    memset(window, 0, sizeof(window));
    small = below(3);
    move = chance(50);
+   colours = chance(50) ? 0 : below(100);
+   few = chance(50) ? 0 : 1 + below(8);
+   first_colour = byte();
 
    make_vram();
    m = make_mode(only_mode);
@@ -386,6 +389,8 @@ static void make_frame(uint32_t number, int only_mode)
          each[EV_SKY] = (uint8_t) (chance(50) ? 100 : below(50));
       if (chance(25))
          each[EV_WINDOW] = (uint8_t) (chance(50) ? 100 : below(50));
+      if (chance(25))
+         each[EV_COLOUR] = (uint8_t) (chance(50) ? 100 : below(50));
    }
    if (chance(30))
       for (i = 0; i < EVENTS; i++)
@@ -422,9 +427,15 @@ static void make_frame(uint32_t number, int only_mode)
       }
       if (chance(each[EV_COLOUR]))
       {
-         w(0x2121, byte());
-         w(0x2122, byte());
-         w(0x2122, byte() & 0x7f);
+         /* one colour, some, or many that follow each other */
+         uint32_t n = chance(colours) ? 1 + below(chance(5) ? 200 : 8) : 1;
+         w(0x2121, few ? (uint8_t) (first_colour + below(few)) : byte());
+         for (; n; n--)
+         {
+            w(0x2122, byte());
+            if (n > 1 || chance(95))
+               w(0x2122, byte() & 0x7f);
+         }
       }
       if (chance(each[EV_VRAM]))
       {
