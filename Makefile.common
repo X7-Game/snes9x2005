@@ -28,6 +28,7 @@ SOURCES_C := \
 	$(CORE_DIR)/ppu.c \
 	$(CORE_DIR)/sa1.c \
 	$(CORE_DIR)/sa1cpu.c \
+	$(CORE_DIR)/sa1loop.c \
 	$(CORE_DIR)/sdd1.c \
 	$(CORE_DIR)/sdd1emu.c \
 	$(CORE_DIR)/seta010.c \

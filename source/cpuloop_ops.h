@@ -210,13 +210,14 @@
 
 /*
  * The instructions that change memory. RM8 and RM16 read, and make sure that
- * the write that follows can't leave for "slow".
+ * the write that follows (WM8, WM16) can't leave for "slow". RMZ and WMZ are
+ * the same for the direct page.
  */
 #define RMW(D, OP) \
-   OPM(D##6, DP CYC(ONE) RDZ8(v, 2) OP##8 WRZ8(v, 2), DP CYC(ONE) RDZ16(v, 2) OP##16 WRZ16(v, 2)) \
+   OPM(D##6, DP CYC(ONE) RMZ8(v, 2) OP##8 WMZ8(v, 2), DP CYC(ONE) RMZ16(v, 2) OP##16 WMZ16(v, 2)) \
    OPM(D##E, ABS CYC(ONE) RM8(v, 3) OP##8 WM8(v), ABS CYC(ONE) RM16(v, 3) OP##16 WM16(v))
 #define RMWX(D, OP) \
-   OPM(D##6, DPX CYC(ONE) RDZ8(v, 2) OP##8 WRZ8(v, 2), DPX CYC(ONE) RDZ16(v, 2) OP##16 WRZ16(v, 2)) \
+   OPM(D##6, DPX CYC(ONE) RMZ8(v, 2) OP##8 WMZ8(v, 2), DPX CYC(ONE) RMZ16(v, 2) OP##16 WMZ16(v, 2)) \
    OPM(D##E, ABX CYC(ONE) RM8(v, 3) OP##8 WM8(v), ABX CYC(ONE) RM16(v, 3) OP##16 WM16(v))
 
    RMW(0, ASL)
@@ -232,9 +233,9 @@
    RMW(E, INC)
    RMWX(F, INC)
 
-   OPM(04, DP CYC(ONE) RDZ8(v, 2) TSB8 WRZ8(v, 2), DP CYC(ONE) RDZ16(v, 2) TSB16 WRZ16(v, 2))
+   OPM(04, DP CYC(ONE) RMZ8(v, 2) TSB8 WMZ8(v, 2), DP CYC(ONE) RMZ16(v, 2) TSB16 WMZ16(v, 2))
    OPM(0C, ABS CYC(ONE) RM8(v, 3) TSB8 WM8(v), ABS CYC(ONE) RM16(v, 3) TSB16 WM16(v))
-   OPM(14, DP CYC(ONE) RDZ8(v, 2) TRB8 WRZ8(v, 2), DP CYC(ONE) RDZ16(v, 2) TRB16 WRZ16(v, 2))
+   OPM(14, DP CYC(ONE) RMZ8(v, 2) TRB8 WMZ8(v, 2), DP CYC(ONE) RMZ16(v, 2) TRB16 WMZ16(v, 2))
    OPM(1C, ABS CYC(ONE) RM8(v, 3) TRB8 WM8(v), ABS CYC(ONE) RM16(v, 3) TRB16 WM16(v))
 
 /* The same on A */
@@ -393,8 +394,7 @@
          start = pc - 2; \
          pc = base + ((pc + offset - base) & 0xffff); \
          CYC(ONE) \
-         if (unlikely((uintptr_t) pc == wait)) \
-            goto looped; \
+         LOOPED \
          NEXT(start) \
       } \
    } \

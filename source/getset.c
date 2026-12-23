@@ -3,6 +3,7 @@
 #include "ppu.h"
 #include "dsp1.h"
 #include "cpuexec.h"
+#include "cpuloop.h"
 #include "sa1.h"
 #include "spc7110.h"
 #include "obc1.h"
@@ -15,6 +16,7 @@ uint8_t S9xGetByte(uint32_t Address)
    int32_t block;
    uint8_t* GetAddress = Memory.Map [block = (Address >> MEMMAP_SHIFT) & MEMMAP_MASK];
 
+   CPU_LOOP_ACCESS(Address, -1);
    if ((intptr_t) GetAddress != MAP_CPU || !CPU.InDMA)
       CPU.Cycles += Memory.MemorySpeed [block];
 
@@ -74,6 +76,8 @@ uint16_t S9xGetWord(uint32_t Address)
 
    GetAddress = Memory.Map [block = (Address >> MEMMAP_SHIFT) & MEMMAP_MASK];
 
+   CPU_LOOP_ACCESS(Address, -1);
+   CPU_LOOP_ACCESS(Address + 1, -1);
    if ((intptr_t) GetAddress != MAP_CPU || !CPU.InDMA)
       CPU.Cycles += (Memory.MemorySpeed [block] << 1);
 
@@ -137,6 +141,8 @@ void S9xSetByte(uint8_t Byte, uint32_t Address)
 {
    int32_t block;
    uint8_t* SetAddress = Memory.WriteMap [block = ((Address >> MEMMAP_SHIFT) & MEMMAP_MASK)];
+
+   CPU_LOOP_ACCESS(Address, Byte);
    CPU.WaitAddress = NULL;
 
    if ((intptr_t) SetAddress != MAP_CPU || !CPU.InDMA)
@@ -216,6 +222,8 @@ void S9xSetWord(uint16_t Word, uint32_t Address)
       return;
    }
 
+   CPU_LOOP_ACCESS(Address, Word & 0xff);
+   CPU_LOOP_ACCESS(Address + 1, Word >> 8);
    CPU.WaitAddress = NULL;
    SetAddress = Memory.WriteMap [block = ((Address >> MEMMAP_SHIFT) & MEMMAP_MASK)];
 

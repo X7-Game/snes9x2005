@@ -31,7 +31,7 @@ void S9xMainLoop()
 {
 #ifdef CPU_LOOP
    /* cpuloop.c is made for the real clock */
-   if (!Settings.SA1 && !overclock_cycles && Memory.MemorySpeed[0] == SLOW_ONE_CYCLE)
+   if (!overclock_cycles && Memory.MemorySpeed[0] == SLOW_ONE_CYCLE)
    {
       S9xCPULoop();
       return;

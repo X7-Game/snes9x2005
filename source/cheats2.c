@@ -4,6 +4,7 @@
 #include <string.h>
 #include "snes9x.h"
 #include "cheats.h"
+#include "cpuloop.h"
 #include "fxrec.h"
 #include "memmap.h"
 
@@ -22,9 +23,13 @@ static void WriteByte(uint8_t byte, uint32_t address)
    if (*ptr != byte)
    {
       *ptr = byte;
-      /* It may be code that the GSU recompiler has compiled */
+      /* It may be code that the GSU recompiler has compiled, or that the
+       * CPU's loop knows as a wait loop */
       if (ptr >= Memory.ROM && ptr < Memory.ROM + MAX_ROM_SIZE)
+      {
          fx_recompiler_flush();
+         S9xCPUMapChanged(0, 0);
+      }
    }
 }
 

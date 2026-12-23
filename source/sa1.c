@@ -62,6 +62,7 @@ void S9xSA1Reset()
    SA1.Executing = true;
    SA1.BWRAM = Memory.SRAM;
    Memory.FillRAM [0x2225] = 0;
+   S9xSA1WindowChanged();
 }
 
 void S9xSA1SetBWRAMMemMap(uint8_t val)
@@ -90,6 +91,7 @@ void S9xSA1SetBWRAMMemMap(uint8_t val)
       }
       SA1.BWRAM = Memory.SRAM + (val & 7) * 0x2000;
    }
+   S9xSA1WindowChanged();
 }
 
 void S9xFixSA1AfterSnapshotLoad()
@@ -111,6 +113,8 @@ void S9xFixSA1AfterSnapshotLoad()
 uint8_t S9xSA1GetByte(uint32_t address)
 {
    uint8_t* GetAddress = SA1.Map [(address >> MEMMAP_SHIFT) & MEMMAP_MASK];
+
+   SA1_LOOP_ACCESS(address, -1);
    if (GetAddress >= (uint8_t*) MAP_LAST)
       return GetAddress[address & 0xffff];
 
@@ -150,6 +154,7 @@ void S9xSA1SetByte(uint8_t byte, uint32_t address)
 {
    uint8_t* SetAddress = SA1.WriteMap [(address >> MEMMAP_SHIFT) & MEMMAP_MASK];
 
+   SA1_LOOP_ACCESS(address, byte);
    if (SetAddress >= (uint8_t*) MAP_LAST)
    {
       SetAddress[address & 0xffff] = byte;
@@ -431,6 +436,7 @@ void S9xSetSA1(uint8_t byte, uint32_t address)
       break;
    case 0x2224:
       Memory.BWRAM = Memory.SRAM + (byte & 7) * 0x2000;
+      S9xCPUMapChanged(0, 0);
       break;
    case 0x2225:
       if (byte != Memory.FillRAM [address])
