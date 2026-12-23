@@ -72,8 +72,17 @@ uint32_t KeyOffERate         [10];
 #define FIXED_POINT_REMAINDER 0xffffUL
 #define FIXED_POINT_SHIFT 16
 
-#define VOL_DIV16 0x0080
 #define ENVX_SHIFT 24
+
+#if defined(__GNUC__)
+#define SOUND_INLINE static inline __attribute__((always_inline))
+#define SOUND_NOINLINE __attribute__((noinline))
+#define SOUND_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+#define SOUND_INLINE static INLINE
+#define SOUND_NOINLINE
+#define SOUND_UNLIKELY(x) (x)
+#endif
 
 /* F is channel's current frequency and M is the 16-bit modulation waveform
  * from the previous channel multiplied by the current envelope volume level. */
@@ -450,29 +459,339 @@ void DecodeBlock(Channel* ch)
    ch->block_pointer += 9;
 }
 
-static INLINE void MixStereo(int32_t sample_count)
+/* The waveform of each channel that modulates the pitch of the next one */
+static int32_t Wave[SOUND_BUFFER_SIZE];
+
+/* value / 2^shift, rounded towards 0. The compiler would test the sign for that,
+ * and a waveform's sign is hard to predict. */
+static INLINE int32_t Divide(int32_t value, int32_t shift)
 {
-   static int32_t wave[SOUND_BUFFER_SIZE];
+   return (value + (int32_t) ((uint32_t) (value >> 31) >> (32 - shift))) >> shift;
+}
 
+/* A sample at a volume from -128 to 127 */
+#define LEVEL(sample, level)  Divide((sample) * (level), 7)
+
+/* a * b, where b has 16 bits after the point: what doesn't fit in 32 bits is lost */
+#define MUL_FIXED(a, b)  Divide((int32_t) ((uint32_t) (a) * (uint32_t) (b)), FIXED_POINT_SHIFT)
+
+/* The next step or steps of a channel's envelope. Returns false if that was
+ * the end of the sound. */
+static SOUND_NOINLINE bool NextEnvelope(int32_t J, Channel* ch)
+{
+   uint32_t step = ch->env_error >> FIXED_POINT_SHIFT;
+
+   switch (ch->state)
+   {
+   case SOUND_ATTACK:
+      ch->env_error &= FIXED_POINT_REMAINDER;
+      ch->envx += step << 1;
+      ch->envxx = ch->envx << ENVX_SHIFT;
+
+      if (ch->envx >= 126)
+      {
+         ch->envx = 127;
+         ch->envxx = 127 << ENVX_SHIFT;
+         ch->state = SOUND_DECAY;
+         if (ch->sustain_level != 8)
+         {
+            S9xSetEnvRate(ch, ch->decay_rate, -1,
+                          (MAX_ENVELOPE_HEIGHT * ch->sustain_level) >> 3, 1 << 28);
+            break;
+         }
+         ch->state = SOUND_SUSTAIN;
+         S9xSetEnvRate(ch, ch->sustain_rate, -1, 0, 2 << 28);
+      }
+      break;
+   case SOUND_DECAY:
+      while (ch->env_error >= FIXED_POINT)
+      {
+         ch->envxx = (ch->envxx >> 8) * 255;
+         ch->env_error -= FIXED_POINT;
+      }
+      ch->envx = ch->envxx >> ENVX_SHIFT;
+      if (ch->envx <= ch->envx_target)
+      {
+         if (ch->envx <= 0)
+         {
+            S9xAPUSetEndOfSample(J, ch);
+            return false;
+         }
+         ch->state = SOUND_SUSTAIN;
+         S9xSetEnvRate(ch, ch->sustain_rate, -1, 0, 2 << 28);
+      }
+      break;
+   case SOUND_SUSTAIN:
+   case SOUND_DECREASE_EXPONENTIAL:
+      while (ch->env_error >= FIXED_POINT)
+      {
+         ch->envxx = (ch->envxx >> 8) * 255;
+         ch->env_error -= FIXED_POINT;
+      }
+      ch->envx = ch->envxx >> ENVX_SHIFT;
+      if (ch->envx <= 0)
+      {
+         S9xAPUSetEndOfSample(J, ch);
+         return false;
+      }
+      break;
+   case SOUND_RELEASE:
+      while (ch->env_error >= FIXED_POINT)
+      {
+         ch->envxx -= (MAX_ENVELOPE_HEIGHT << ENVX_SHIFT) / 256;
+         ch->env_error -= FIXED_POINT;
+      }
+      ch->envx = ch->envxx >> ENVX_SHIFT;
+      if (ch->envx <= 0)
+      {
+         S9xAPUSetEndOfSample(J, ch);
+         return false;
+      }
+      break;
+   case SOUND_INCREASE_LINEAR:
+      ch->env_error &= FIXED_POINT_REMAINDER;
+      ch->envx += step << 1;
+      ch->envxx = ch->envx << ENVX_SHIFT;
+
+      if (ch->envx >= 126)
+      {
+         ch->envx = 127;
+         ch->envxx = 127 << ENVX_SHIFT;
+         ch->state = SOUND_GAIN;
+         ch->mode = MODE_GAIN;
+         S9xSetEnvRate(ch, 0, -1, 0, 0);
+      }
+      break;
+   case SOUND_INCREASE_BENT_LINE:
+      if (ch->envx >= (MAX_ENVELOPE_HEIGHT * 3) / 4)
+      {
+         while (ch->env_error >= FIXED_POINT)
+         {
+            ch->envxx += (MAX_ENVELOPE_HEIGHT << ENVX_SHIFT) / 256;
+            ch->env_error -= FIXED_POINT;
+         }
+         ch->envx = ch->envxx >> ENVX_SHIFT;
+      }
+      else
+      {
+         ch->env_error &= FIXED_POINT_REMAINDER;
+         ch->envx += step << 1;
+         ch->envxx = ch->envx << ENVX_SHIFT;
+      }
+
+      if (ch->envx >= 126)
+      {
+         ch->envx = 127;
+         ch->envxx = 127 << ENVX_SHIFT;
+         ch->state = SOUND_GAIN;
+         ch->mode = MODE_GAIN;
+         S9xSetEnvRate(ch, 0, -1, 0, 0);
+      }
+      break;
+   case SOUND_DECREASE_LINEAR:
+      ch->env_error &= FIXED_POINT_REMAINDER;
+      ch->envx -= step << 1;
+      ch->envxx = ch->envx << ENVX_SHIFT;
+      if (ch->envx <= 0)
+      {
+         S9xAPUSetEndOfSample(J, ch);
+         return false;
+      }
+      break;
+   case SOUND_GAIN:
+      S9xSetEnvRate(ch, 0, -1, 0, 0);
+      break;
+   }
+   ch-> left_vol_level = (ch->envx * ch->volume_left) / 128;
+   ch->right_vol_level = (ch->envx * ch->volume_right) / 128;
+   return true;
+}
+
+/* A channel has come to the end of its block: on to the next one. Returns
+ * false if that was the end of the sound. */
+static SOUND_NOINLINE bool NextBlock(int32_t J, Channel* ch)
+{
+   if (JUST_PLAYED_LAST_SAMPLE(ch))
+   {
+      S9xAPUSetEndOfSample(J, ch);
+      return false;
+   }
+   do
+   {
+      ch->sample_pointer -= SOUND_DECODE_LENGTH;
+      if (ch->last_block)
+      {
+         if (!ch->loop)
+         {
+            ch->sample_pointer = LAST_SAMPLE;
+            ch->next_sample = ch->sample;
+            break;
+         }
+         else
+         {
+            uint8_t *dir;
+
+            S9xAPUSetEndX(J);
+            ch->last_block = false;
+            dir = S9xGetSampleAddress(ch->sample_number);
+            ch->block_pointer = READ_WORD(dir + 2);
+         }
+      }
+      DecodeBlock(ch);
+   }
+   while (ch->sample_pointer >= SOUND_DECODE_LENGTH);
+   if (!JUST_PLAYED_LAST_SAMPLE(ch))
+      ch->next_sample = ch->block [ch->sample_pointer];
+   return true;
+}
+
+/* Add a channel to the mix, and to the echo if it has one. All that changes
+ * from one sample to the next is in local variables. "simple" is a channel
+ * that isn't noise and has nothing to do with pitch modulation. */
+SOUND_INLINE void MixChannel(int32_t J, int32_t sample_count, int32_t pitch_mod, const bool simple, const bool echo)
+{
+   Channel* const ch = &SoundData.channels[J];
+   const uint32_t freq0 = ch->frequency;
+   const bool     mod = !simple && (pitch_mod & (1 << J));
+   const bool     smooth = Settings.InterpolatedSound && freq0 < FIXED_POINT && !mod;
+   uint32_t       erate = ch->erate;
+   uint32_t       env_error = ch->env_error;
+   uint32_t       count = ch->count;
+   uint32_t       pointer = ch->sample_pointer;
+   int32_t        sample = ch->sample;
+   int32_t        next_sample = ch->next_sample;
+   int32_t        interpolate = ch->interpolate;
+   int32_t        level_left = ch->left_vol_level;
+   int32_t        level_right = ch->right_vol_level;
+   int32_t        VL = LEVEL(sample, level_left);
+   int32_t        VR = LEVEL(sample, level_right);
+   int32_t        I;
+
+   for (I = 0; I < sample_count; I += 2)
+   {
+      uint32_t freq = freq0;
+
+      if (mod)
+         freq = PITCH_MOD(freq, Wave [I / 2]);
+
+      env_error += erate;
+      if (SOUND_UNLIKELY(env_error >= FIXED_POINT))
+      {
+         bool plays;
+
+         ch->env_error = env_error;
+         plays = NextEnvelope(J, ch);
+         env_error = ch->env_error;
+         if (!plays)
+            break;
+         erate = ch->erate;
+         level_left = ch->left_vol_level;
+         level_right = ch->right_vol_level;
+         VL = LEVEL(sample, level_left);
+         VR = LEVEL(sample, level_right);
+      }
+
+      count += freq;
+      if (count >= FIXED_POINT)
+      {
+         pointer += count >> FIXED_POINT_SHIFT;
+         count &= FIXED_POINT_REMAINDER;
+         sample = next_sample;
+         if (SOUND_UNLIKELY(pointer >= SOUND_DECODE_LENGTH))
+         {
+            bool plays;
+
+            ch->sample_pointer = pointer;
+            ch->sample = sample;
+            plays = NextBlock(J, ch);
+            pointer = ch->sample_pointer;
+            next_sample = ch->next_sample;
+            if (!plays)
+               break;
+         }
+         else
+            next_sample = ch->block [pointer];
+
+         if (simple || ch->type == SOUND_SAMPLE)
+         {
+            interpolate = 0;
+            if (smooth)
+            {
+               interpolate = MUL_FIXED(next_sample - sample, freq);
+               sample = (int16_t) (sample + MUL_FIXED(next_sample - sample, count));
+            }
+         }
+         else
+         {
+            /* Snes9x 1.53's SPC_DSP.cpp, by blargg */
+            int32_t feedback = (so.noise_gen << 13) ^ (so.noise_gen << 14);
+            so.noise_gen = (feedback & 0x4000) ^ (so.noise_gen >> 1);
+            sample = (int16_t) ((so.noise_gen << 17) >> 17);
+            interpolate = 0;
+         }
+
+         VL = LEVEL(sample, level_left);
+         VR = LEVEL(sample, level_right);
+      }
+      else if (interpolate)
+      {
+         sample += interpolate;
+         CLIP16(sample);
+         VL = LEVEL(sample, level_left);
+         VR = LEVEL(sample, level_right);
+      }
+
+      if (!simple && (pitch_mod & (1 << (J + 1))))
+         Wave [I / 2] = sample * ch->envx;
+
+      MixBuffer [I    ] += VL;
+      MixBuffer [I + 1] += VR;
+      if (echo)
+      {
+         EchoBuffer [I    ] += VL;
+         EchoBuffer [I + 1] += VR;
+      }
+   }
+
+   ch->env_error = env_error;
+   ch->count = count;
+   ch->sample_pointer = pointer;
+   ch->sample = sample;
+   ch->next_sample = next_sample;
+   ch->interpolate = interpolate;
+}
+
+static SOUND_NOINLINE void MixSimple(int32_t J, int32_t sample_count)
+{
+   MixChannel(J, sample_count, 0, true, false);
+}
+
+static SOUND_NOINLINE void MixSimpleEcho(int32_t J, int32_t sample_count)
+{
+   MixChannel(J, sample_count, 0, true, true);
+}
+
+static SOUND_NOINLINE void MixOther(int32_t J, int32_t sample_count, int32_t pitch_mod)
+{
+   MixChannel(J, sample_count, pitch_mod, false, SoundData.channels[J].echo_buf_ptr != NULL);
+}
+
+static void MixStereo(int32_t sample_count)
+{
    int32_t pitch_mod = SoundData.pitch_mod & ~APU.DSP[APU_NON];
+   int32_t J;
 
-   uint32_t J;
    for (J = 0; J < NUM_CHANNELS; J++)
    {
-      uint32_t I;
-      int32_t VL, VR;
-      uint32_t freq0;
-      uint8_t mod;
       Channel* ch = &SoundData.channels[J];
 
       if (ch->state == SOUND_SILENT)
          continue;
 
-      freq0 = ch->frequency;
-      mod   = pitch_mod & (1 << J);
-
       if (ch->needs_decode)
       {
+         uint32_t freq0 = ch->frequency;
+
          DecodeBlock(ch);
          ch->needs_decode = false;
          ch->sample = ch->block[0];
@@ -485,264 +804,73 @@ static INLINE void MixStereo(int32_t sample_count)
          ch->next_sample = ch->block[ch->sample_pointer];
          ch->interpolate = 0;
 
-         if (Settings.InterpolatedSound && freq0 < FIXED_POINT && !mod)
-            ch->interpolate = ((ch->next_sample - ch->sample) * (int32_t) freq0) / (int32_t) FIXED_POINT;
+         if (Settings.InterpolatedSound && freq0 < FIXED_POINT && !(pitch_mod & (1 << J)))
+            ch->interpolate = MUL_FIXED(ch->next_sample - ch->sample, freq0);
       }
-      VL = (ch->sample * ch-> left_vol_level) / 128;
-      VR = (ch->sample * ch->right_vol_level) / 128;
 
-      for (I = 0; I < (uint32_t) sample_count; I += 2)
-      {
-         uint32_t freq = freq0;
-
-         if (mod)
-            freq = PITCH_MOD(freq, wave [I / 2]);
-
-         ch->env_error += ch->erate;
-         if (ch->env_error >= FIXED_POINT)
-         {
-            uint32_t step = ch->env_error >> FIXED_POINT_SHIFT;
-
-            switch (ch->state)
-            {
-            case SOUND_ATTACK:
-               ch->env_error &= FIXED_POINT_REMAINDER;
-               ch->envx += step << 1;
-               ch->envxx = ch->envx << ENVX_SHIFT;
-
-               if (ch->envx >= 126)
-               {
-                  ch->envx = 127;
-                  ch->envxx = 127 << ENVX_SHIFT;
-                  ch->state = SOUND_DECAY;
-                  if (ch->sustain_level != 8)
-                  {
-                     S9xSetEnvRate(ch, ch->decay_rate, -1,
-                                   (MAX_ENVELOPE_HEIGHT * ch->sustain_level) >> 3, 1 << 28);
-                     break;
-                  }
-                  ch->state = SOUND_SUSTAIN;
-                  S9xSetEnvRate(ch, ch->sustain_rate, -1, 0, 2 << 28);
-               }
-               break;
-            case SOUND_DECAY:
-               while (ch->env_error >= FIXED_POINT)
-               {
-                  ch->envxx = (ch->envxx >> 8) * 255;
-                  ch->env_error -= FIXED_POINT;
-               }
-               ch->envx = ch->envxx >> ENVX_SHIFT;
-               if (ch->envx <= ch->envx_target)
-               {
-                  if (ch->envx <= 0)
-                  {
-                     S9xAPUSetEndOfSample(J, ch);
-                     goto stereo_exit;
-                  }
-                  ch->state = SOUND_SUSTAIN;
-                  S9xSetEnvRate(ch, ch->sustain_rate, -1, 0, 2 << 28);
-               }
-               break;
-            case SOUND_SUSTAIN:
-               while (ch->env_error >= FIXED_POINT)
-               {
-                  ch->envxx = (ch->envxx >> 8) * 255;
-                  ch->env_error -= FIXED_POINT;
-               }
-               ch->envx = ch->envxx >> ENVX_SHIFT;
-               if (ch->envx <= 0)
-               {
-                  S9xAPUSetEndOfSample(J, ch);
-                  goto stereo_exit;
-               }
-               break;
-            case SOUND_RELEASE:
-               while (ch->env_error >= FIXED_POINT)
-               {
-                  ch->envxx -= (MAX_ENVELOPE_HEIGHT << ENVX_SHIFT) / 256;
-                  ch->env_error -= FIXED_POINT;
-               }
-               ch->envx = ch->envxx >> ENVX_SHIFT;
-               if (ch->envx <= 0)
-               {
-                  S9xAPUSetEndOfSample(J, ch);
-                  goto stereo_exit;
-               }
-               break;
-            case SOUND_INCREASE_LINEAR:
-               ch->env_error &= FIXED_POINT_REMAINDER;
-               ch->envx += step << 1;
-               ch->envxx = ch->envx << ENVX_SHIFT;
-
-               if (ch->envx >= 126)
-               {
-                  ch->envx = 127;
-                  ch->envxx = 127 << ENVX_SHIFT;
-                  ch->state = SOUND_GAIN;
-                  ch->mode = MODE_GAIN;
-                  S9xSetEnvRate(ch, 0, -1, 0, 0);
-               }
-               break;
-            case SOUND_INCREASE_BENT_LINE:
-               if (ch->envx >= (MAX_ENVELOPE_HEIGHT * 3) / 4)
-               {
-                  while (ch->env_error >= FIXED_POINT)
-                  {
-                     ch->envxx += (MAX_ENVELOPE_HEIGHT << ENVX_SHIFT) / 256;
-                     ch->env_error -= FIXED_POINT;
-                  }
-                  ch->envx = ch->envxx >> ENVX_SHIFT;
-               }
-               else
-               {
-                  ch->env_error &= FIXED_POINT_REMAINDER;
-                  ch->envx += step << 1;
-                  ch->envxx = ch->envx << ENVX_SHIFT;
-               }
-
-               if (ch->envx >= 126)
-               {
-                  ch->envx = 127;
-                  ch->envxx = 127 << ENVX_SHIFT;
-                  ch->state = SOUND_GAIN;
-                  ch->mode = MODE_GAIN;
-                  S9xSetEnvRate(ch, 0, -1, 0, 0);
-               }
-               break;
-            case SOUND_DECREASE_LINEAR:
-               ch->env_error &= FIXED_POINT_REMAINDER;
-               ch->envx -= step << 1;
-               ch->envxx = ch->envx << ENVX_SHIFT;
-               if (ch->envx <= 0)
-               {
-                  S9xAPUSetEndOfSample(J, ch);
-                  goto stereo_exit;
-               }
-               break;
-            case SOUND_DECREASE_EXPONENTIAL:
-               while (ch->env_error >= FIXED_POINT)
-               {
-                  ch->envxx = (ch->envxx >> 8) * 255;
-                  ch->env_error -= FIXED_POINT;
-               }
-               ch->envx = ch->envxx >> ENVX_SHIFT;
-               if (ch->envx <= 0)
-               {
-                  S9xAPUSetEndOfSample(J, ch);
-                  goto stereo_exit;
-               }
-               break;
-            case SOUND_GAIN:
-               S9xSetEnvRate(ch, 0, -1, 0, 0);
-               break;
-            }
-            ch-> left_vol_level = (ch->envx * ch->volume_left) / 128;
-            ch->right_vol_level = (ch->envx * ch->volume_right) / 128;
-            VL = (ch->sample * ch-> left_vol_level) / 128;
-            VR = (ch->sample * ch->right_vol_level) / 128;
-         }
-
-         ch->count += freq;
-         if (ch->count >= FIXED_POINT)
-         {
-            VL = ch->count >> FIXED_POINT_SHIFT;
-            ch->sample_pointer += VL;
-            ch->count &= FIXED_POINT_REMAINDER;
-
-            ch->sample = ch->next_sample;
-            if (ch->sample_pointer >= SOUND_DECODE_LENGTH)
-            {
-               if (JUST_PLAYED_LAST_SAMPLE(ch))
-               {
-                  S9xAPUSetEndOfSample(J, ch);
-                  goto stereo_exit;
-               }
-               do
-               {
-                  ch->sample_pointer -= SOUND_DECODE_LENGTH;
-                  if (ch->last_block)
-                  {
-                     if (!ch->loop)
-                     {
-                        ch->sample_pointer = LAST_SAMPLE;
-                        ch->next_sample = ch->sample;
-                        break;
-                     }
-                     else
-                     {
-                        uint8_t *dir;
-
-                        S9xAPUSetEndX(J);
-                        ch->last_block = false;
-                        dir = S9xGetSampleAddress(ch->sample_number);
-                        ch->block_pointer = READ_WORD(dir + 2);
-                     }
-                  }
-                  DecodeBlock(ch);
-               }
-               while (ch->sample_pointer >= SOUND_DECODE_LENGTH);
-               if (!JUST_PLAYED_LAST_SAMPLE(ch))
-                  ch->next_sample = ch->block [ch->sample_pointer];
-            }
-            else
-               ch->next_sample = ch->block [ch->sample_pointer];
-
-            if (ch->type == SOUND_SAMPLE)
-            {
-               if (Settings.InterpolatedSound && freq < FIXED_POINT && !mod)
-               {
-                  ch->interpolate = ((ch->next_sample - ch->sample) * (int32_t) freq) / (int32_t) FIXED_POINT;
-                  ch->sample = (int16_t)(ch->sample + (((ch->next_sample - ch->sample) * (int32_t)(ch->count)) / (int32_t) FIXED_POINT));
-               }
-               else
-                  ch->interpolate = 0;
-            }
-            else
-            {
-               /* Snes9x 1.53's SPC_DSP.cpp, by blargg */
-               int32_t feedback = (so.noise_gen << 13) ^ (so.noise_gen << 14);
-               so.noise_gen = (feedback & 0x4000) ^ (so.noise_gen >> 1);
-               ch->sample = (so.noise_gen << 17) >> 17;
-               ch->interpolate = 0;
-            }
-
-            VL = (ch->sample * ch-> left_vol_level) / 128;
-            VR = (ch->sample * ch->right_vol_level) / 128;
-         }
-         else
-         {
-            if (ch->interpolate)
-            {
-               int32_t s = (int32_t) ch->sample + ch->interpolate;
-
-               CLIP16(s);
-               ch->sample = (int16_t) s;
-               VL = (ch->sample * ch-> left_vol_level) / 128;
-               VR = (ch->sample * ch->right_vol_level) / 128;
-            }
-         }
-
-         if (pitch_mod & (1 << (J + 1)))
-            wave [I / 2] = ch->sample * ch->envx;
-
-         MixBuffer [I    ] += VL;
-         MixBuffer [I + 1] += VR;
-
-         if (!ch->echo_buf_ptr)
-            continue;
-
-         ch->echo_buf_ptr [I    ] += VL;
-         ch->echo_buf_ptr [I + 1] += VR;
-      }
-stereo_exit:;
+      if (ch->type != SOUND_SAMPLE || (pitch_mod & (3 << J)))
+         MixOther(J, sample_count, pitch_mod);
+      else if (ch->echo_buf_ptr)
+         MixSimpleEcho(J, sample_count);
+      else
+         MixSimple(J, sample_count);
    }
+}
+
+/* What comes out of the echo's filter. "history" has the last 16 samples of
+ * both sides, twice, so that they're in one piece for each place in it. */
+SOUND_INLINE int32_t FilterEcho(int32_t* history, int32_t E)
+{
+   int32_t* h = history + 16 + (Z++ & 15);
+
+   h[0] = h[-16] = E;
+   E = h[  0] * FilterTaps [0] + h[ -2] * FilterTaps [1] + h[ -4] * FilterTaps [2] + h[ -6] * FilterTaps [3] +
+       h[ -8] * FilterTaps [4] + h[-10] * FilterTaps [5] + h[-12] * FilterTaps [6] + h[-14] * FilterTaps [7];
+   return Divide(E, 7);
+}
+
+/* 16-bit stereo sound with the echo */
+SOUND_INLINE void MixEcho(int16_t* buffer, int32_t sample_count, const bool filter)
+{
+   const int32_t feedback = SoundData.echo_feedback;
+   const int32_t size = SoundData.echo_buffer_size;
+   int32_t       ptr = SoundData.echo_ptr;
+   int32_t       volume [2], echo_volume [2];
+   int32_t       history [32];
+   int32_t       I, J;
+
+   for (J = 0; J < 2; J++)
+   {
+      volume [J] = SoundData.master_volume [J];
+      echo_volume [J] = SoundData.echo_volume [J];
+   }
+   if (filter)
+      for (J = 0; J < 16; J++)
+         history [J] = history [J + 16] = Loop [J];
+
+   for (J = 0; J < sample_count; J++)
+   {
+      int32_t E = Echo [ptr];
+
+      if (filter)
+         E = FilterEcho(history, E);
+      Echo [ptr++] = Divide(E * feedback, 7) + EchoBuffer [J];
+      if (ptr >= size)
+         ptr = 0;
+
+      I = Divide(MixBuffer [J] * volume [J & 1] + E * echo_volume [J & 1], 7);
+      CLIP16(I);
+      buffer [J] = I;
+   }
+
+   SoundData.echo_ptr = ptr;
+   if (filter)
+      for (J = 0; J < 16; J++)
+         Loop [J] = history [J];
 }
 
 void S9xMixSamples(int16_t* buffer, int32_t sample_count)
 {
-   int32_t J;
-   int32_t I;
-
    if (SoundData.echo_enable)
       memset(EchoBuffer, 0, sample_count * sizeof(EchoBuffer [0]));
    memset(MixBuffer, 0, sample_count * sizeof(MixBuffer [0]));
@@ -751,60 +879,22 @@ void S9xMixSamples(int16_t* buffer, int32_t sample_count)
    /* Mix and convert waveforms */
    if (SoundData.echo_enable && SoundData.echo_buffer_size)
    {
-      /* 16-bit stereo sound with echo enabled ... */
       if (FilterTapDefinitionBitfield == 0)
-      {
-         /* ... but no filter defined. */
-         for (J = 0; J < sample_count; J++)
-         {
-            int32_t E = Echo [SoundData.echo_ptr];
-            Echo[SoundData.echo_ptr++] = (E * SoundData.echo_feedback) / 128 + EchoBuffer [J];
-
-            if (SoundData.echo_ptr >= SoundData.echo_buffer_size)
-               SoundData.echo_ptr = 0;
-
-            I = (MixBuffer[J] * SoundData.master_volume [J & 1] + E * SoundData.echo_volume [J & 1]) / VOL_DIV16;
-            CLIP16(I);
-            buffer[J] = I;
-         }
-      }
+         MixEcho(buffer, sample_count, false);
       else
-      {
-         /* ... with filter defined. */
-         for (J = 0; J < sample_count; J++)
-         {
-            int32_t E;
-            Loop [(Z - 0) & 15] = Echo [SoundData.echo_ptr];
-                                             E =  Loop [(Z -  0) & 15] * FilterTaps [0];
-            if (FilterTapDefinitionBitfield & 0x02) E += Loop [(Z -  2) & 15] * FilterTaps [1];
-            if (FilterTapDefinitionBitfield & 0x04) E += Loop [(Z -  4) & 15] * FilterTaps [2];
-            if (FilterTapDefinitionBitfield & 0x08) E += Loop [(Z -  6) & 15] * FilterTaps [3];
-            if (FilterTapDefinitionBitfield & 0x10) E += Loop [(Z -  8) & 15] * FilterTaps [4];
-            if (FilterTapDefinitionBitfield & 0x20) E += Loop [(Z - 10) & 15] * FilterTaps [5];
-            if (FilterTapDefinitionBitfield & 0x40) E += Loop [(Z - 12) & 15] * FilterTaps [6];
-            if (FilterTapDefinitionBitfield & 0x80) E += Loop [(Z - 14) & 15] * FilterTaps [7];
-            E /= 128;
-            Z++;
-
-            Echo[SoundData.echo_ptr++] = (E * SoundData.echo_feedback) / 128 + EchoBuffer[J];
-
-            if (SoundData.echo_ptr >= SoundData.echo_buffer_size)
-               SoundData.echo_ptr = 0;
-
-            I = (MixBuffer[J] * SoundData.master_volume [J & 1] + E * SoundData.echo_volume [J & 1]) / VOL_DIV16;
-            CLIP16(I);
-            buffer[J] = I;
-         }
-      }
+         MixEcho(buffer, sample_count, true);
    }
    else
    {
       /* 16-bit mono or stereo sound, no echo */
+      const int32_t volume [2] = { SoundData.master_volume [0], SoundData.master_volume [1] };
+      int32_t       I, J;
+
       for (J = 0; J < sample_count; J++)
       {
-         I = (MixBuffer[J] * SoundData.master_volume [J & 1]) / VOL_DIV16;
+         I = Divide(MixBuffer [J] * volume [J & 1], 7);
          CLIP16(I);
-         buffer[J] = I;
+         buffer [J] = I;
       }
    }
 }
@@ -812,96 +902,23 @@ void S9xMixSamples(int16_t* buffer, int32_t sample_count)
 void S9xMixSamplesLowPass(int16_t* buffer, int32_t sample_count, int32_t low_pass_range)
 {
    int32_t J;
-   int32_t I;
 
    /* Single-pole low-pass filter (6 dB/octave) */
    int32_t low_pass_factor_a = low_pass_range;
    int32_t low_pass_factor_b = 0x10000 - low_pass_factor_a;
 
-   if (SoundData.echo_enable)
-      memset(EchoBuffer, 0, sample_count * sizeof(EchoBuffer [0]));
-   memset(MixBuffer, 0, sample_count * sizeof(MixBuffer [0]));
-   MixStereo(sample_count);
+   S9xMixSamples(buffer, sample_count);
 
-   /* Mix and convert waveforms */
-   if (SoundData.echo_enable && SoundData.echo_buffer_size)
+   for (J = 0; J < sample_count; J++)
    {
-      /* 16-bit stereo sound with echo enabled ... */
-      if (FilterTapDefinitionBitfield == 0)
-      {
-         /* ... but no filter defined. */
-         for (J = 0; J < sample_count; J++)
-         {
-            int32_t *low_pass_sample = &MixOutputPrev[J & 0x1];
-            int32_t E = Echo [SoundData.echo_ptr];
-            Echo[SoundData.echo_ptr++] = (E * SoundData.echo_feedback) / 128 + EchoBuffer [J];
+      int32_t *low_pass_sample = &MixOutputPrev[J & 0x1];
 
-            if (SoundData.echo_ptr >= SoundData.echo_buffer_size)
-               SoundData.echo_ptr = 0;
+      /* Apply low-pass filter */
+      (*low_pass_sample) = ((*low_pass_sample) * low_pass_factor_a) + (buffer[J] * low_pass_factor_b);
+      /* 16.16 fixed point */
+      (*low_pass_sample) >>= 16;
 
-            I = (MixBuffer[J] * SoundData.master_volume [J & 1] + E * SoundData.echo_volume [J & 1]) / VOL_DIV16;
-            CLIP16(I);
-
-            /* Apply low-pass filter */
-            (*low_pass_sample) = ((*low_pass_sample) * low_pass_factor_a) + (I * low_pass_factor_b);
-            /* 16.16 fixed point */
-            (*low_pass_sample) >>= 16;
-
-            buffer[J] = (int16_t)(*low_pass_sample);
-         }
-      }
-      else
-      {
-         /* ... with filter defined. */
-         for (J = 0; J < sample_count; J++)
-         {
-            int32_t *low_pass_sample = &MixOutputPrev[J & 0x1];
-            int32_t E;
-            Loop [(Z - 0) & 15] = Echo [SoundData.echo_ptr];
-            E =  Loop [(Z -  0) & 15] * FilterTaps [0];
-            if (FilterTapDefinitionBitfield & 0x02) E += Loop [(Z -  2) & 15] * FilterTaps [1];
-            if (FilterTapDefinitionBitfield & 0x04) E += Loop [(Z -  4) & 15] * FilterTaps [2];
-            if (FilterTapDefinitionBitfield & 0x08) E += Loop [(Z -  6) & 15] * FilterTaps [3];
-            if (FilterTapDefinitionBitfield & 0x10) E += Loop [(Z -  8) & 15] * FilterTaps [4];
-            if (FilterTapDefinitionBitfield & 0x20) E += Loop [(Z - 10) & 15] * FilterTaps [5];
-            if (FilterTapDefinitionBitfield & 0x40) E += Loop [(Z - 12) & 15] * FilterTaps [6];
-            if (FilterTapDefinitionBitfield & 0x80) E += Loop [(Z - 14) & 15] * FilterTaps [7];
-            E /= 128;
-            Z++;
-
-            Echo[SoundData.echo_ptr++] = (E * SoundData.echo_feedback) / 128 + EchoBuffer[J];
-
-            if (SoundData.echo_ptr >= SoundData.echo_buffer_size)
-               SoundData.echo_ptr = 0;
-
-            I = (MixBuffer[J] * SoundData.master_volume [J & 1] + E * SoundData.echo_volume [J & 1]) / VOL_DIV16;
-            CLIP16(I);
-
-            /* Apply low-pass filter */
-            (*low_pass_sample) = ((*low_pass_sample) * low_pass_factor_a) + (I * low_pass_factor_b);
-            /* 16.16 fixed point */
-            (*low_pass_sample) >>= 16;
-
-            buffer[J] = (int16_t)(*low_pass_sample);
-         }
-      }
-   }
-   else
-   {
-      /* 16-bit mono or stereo sound, no echo */
-      for (J = 0; J < sample_count; J++)
-      {
-         int32_t *low_pass_sample = &MixOutputPrev[J & 0x1];
-         I = (MixBuffer[J] * SoundData.master_volume [J & 1]) / VOL_DIV16;
-         CLIP16(I);
-
-         /* Apply low-pass filter */
-         (*low_pass_sample) = ((*low_pass_sample) * low_pass_factor_a) + (I * low_pass_factor_b);
-         /* 16.16 fixed point */
-         (*low_pass_sample) >>= 16;
-
-         buffer[J] = (int16_t)(*low_pass_sample);
-      }
+      buffer[J] = (int16_t)(*low_pass_sample);
    }
 }
 
