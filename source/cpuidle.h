@@ -48,12 +48,6 @@ typedef struct
    int16_t  bus;    /* OpenBus: the first round may begin with another one */
 } SState;
 
-typedef struct
-{
-   SState   state;  /* before the instruction */
-   uint32_t code;
-} SStep;
-
 /* What an instruction does with the main CPU's clock and CPU.WaitAddress */
 typedef struct
 {
@@ -72,23 +66,51 @@ typedef struct
 #define PACE_EVENT  2      /* it waits for the next event ... */
 #define PACE_EVENT6 3      /* ... and takes 6 clocks more */
 
-/* At each event, only the first 64 to 96 bytes are needed */
+/* What the main CPU did from one event to the next: if it begins in the same
+ * way again, so does the rest. */
+typedef struct
+{
+   uint16_t all;       /* the clocks until it waits for the event, */
+   uint16_t clocks;    /* without the last instruction's, */
+   uint16_t steps;     /* and how many instructions that is */
+   uint8_t  at;        /* the first one */
+   uint8_t  last;
+   uint8_t  next;      /* and the one after the event */
+   uint8_t  wait;      /* CPU.WaitAddress in the beginning, like in SPace, */
+   uint8_t  wait_then; /* and in the end */
+   uint8_t  counter;   /* CPU.WaitCounter in the beginning, or 2 if it's more, */
+   uint8_t  counter_then; /* and in the end, or NOWHERE if that's the same */
+   uint8_t  late;      /* the clocks that the last one takes after the event */
+} SNap;
+
+#define NO_NAP 0xffff  /* in "all": there are never so many */
+
+/* At each event, only the first 64 to 96 bytes are needed, and the pace */
 typedef struct
 {
    uint8_t   count;
    uint8_t   polls;
    int16_t   status;             /* $4212, or -1 if the loop doesn't read it */
-   uint8_t   value[IDLE_POLLS];
-   uint8_t*  poll[IDLE_POLLS];
-   SPace     pace[IDLE_STEPS];
    bool      in_ram;             /* the code could change */
    bool      bad;                /* it does something that can't be skipped, or
                                   * the memory map has changed since */
    bool      changed;            /* the memory was different the last time */
    uint8_t   tries;
+   uint8_t   value[IDLE_POLLS];
+   uint8_t*  poll[IDLE_POLLS];
+   SNap      nap;
+   /* To skip rounds, see walk(): */
+   uint16_t  round;              /* the clocks of one, or 0 if that can't be */
+   uint16_t  per_round;          /* 65536 / round */
+   uint32_t  per_count;          /* 65536 / count */
+   bool      keeps;              /* it never changes CPU.WaitAddress */
+   uint8_t   steady[IDLE_STEPS]; /* what that is before each instruction, from
+                                  * the second round on */
+   SPace     pace[IDLE_STEPS];
    uintptr_t watch;              /* where the SA-1 may write to end it: */
    uint32_t  watched;            /* so many bytes from here */
-   SStep     step[IDLE_STEPS + 1];
+   uint32_t  code[IDLE_STEPS];
+   SState    state[IDLE_STEPS + 1]; /* before each instruction */
 } __attribute__((aligned(32))) SIdle;
 
 typedef struct
@@ -175,11 +197,11 @@ static int32_t look_up(SIdles* idles, const SIdleEntry** found) \
    { \
       SIdle* idle = entry->idle; \
  \
-      if (same_state(&idle->step[entry->step].state) && (!idle->in_ram || S9xIdleSameCode(idle))) \
+      if (same_state(&idle->state[entry->step]) && (!idle->in_ram || S9xIdleSameCode(idle))) \
       { \
          if (S9xIdleSameMemory(idle)) \
          { \
-            if (idle->step[entry->step].state.bus != OPENBUS) \
+            if (idle->state[entry->step].bus != OPENBUS) \
                return IDLE_RUN; \
             idle->changed = false; \
             idle->tries = IDLE_TRIES; \

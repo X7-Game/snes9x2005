@@ -114,7 +114,7 @@ void S9xSA1Wake()
 {
    if (loop.asleep)
    {
-      set_state(&loop.asleep->step[loop.phase].state);
+      set_state(&loop.asleep->state[loop.phase]);
       loop.asleep = NULL;
    }
 }
@@ -169,7 +169,7 @@ static int32_t record_idle(SLoop* F, int32_t rem, bool* good)
 
    *good = false;
    S9xSA1FixCycles();
-   get_state(&idle->step[0].state);
+   get_state(&idle->state[0]);
    do
    {
       S9xIdleStep(idle, SA1.PC);
@@ -180,12 +180,12 @@ static int32_t record_idle(SLoop* F, int32_t rem, bool* good)
       if (idle->bad || !SA1.Executing || SA1.WaitingForInterrupt || SA1.Flags != interrupts ||
           (SA1.Registers.P.W & (IRQ | Decimal | Emulation)) != flags)
          return rem;
-      if (SA1.PC == idle->step[0].state.pc)
+      if (SA1.PC == idle->state[0].pc)
       {
-         *good = same_state(&idle->step[0].state) && S9xIdleFinish(&F->idles);
+         *good = same_state(&idle->state[0]) && S9xIdleFinish(&F->idles);
          return rem;
       }
-      get_state(&idle->step[idle->count].state);
+      get_state(&idle->state[idle->count]);
    } while (idle->count < IDLE_STEPS && rem > 0);
    return rem;
 }
