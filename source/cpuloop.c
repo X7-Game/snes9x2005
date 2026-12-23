@@ -1515,6 +1515,13 @@ old: /* the old function does the instruction from its start */
    SAVE_CPU
    SAVE_CLOCK
    run_old(F, ea);
+   if (unlikely(CPU.WaitingForInterrupt))
+   {
+      /* WAI. An event may end it, even if no interrupt is left after it: HDMA
+       * can write to $2201 and $2202. Then CPU.PC has changed. */
+      after_instruction(F);
+      goto on;
+   }
    LOAD_CPU
    NEXT(CPU.PCAtOpcodeStart)
 
@@ -1528,6 +1535,7 @@ stop:
       DISPATCH
    }
    SAVE_CPU
+on:
    if (!go_on(F))
       return;
    LOAD_CPU
