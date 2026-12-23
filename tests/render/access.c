@@ -80,9 +80,16 @@ void rt_write(uint16_t address, uint8_t byte)
       mirror_vram();
 }
 
-void rt_begin_frame(void)
+uint8_t rt_read(uint16_t address)
 {
-   IPPU.RenderThisFrame = true;
+   return S9xGetPPU(address);
+}
+
+/* drawn, or skipped */
+void rt_begin_frame(bool draw)
+{
+   IPPU.RenderThisFrame = draw;
+   PPU.RangeTimeOver = 0;
    S9xStartScreenRefresh();
 }
 

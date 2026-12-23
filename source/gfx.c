@@ -111,15 +111,21 @@ void DrawLargePixel16Add1_2(uint32_t Tile, int32_t Offset, uint32_t StartPixel, 
 void DrawLargePixel16Sub(uint32_t Tile, int32_t Offset, uint32_t StartPixel, uint32_t Pixels, uint32_t StartLine, uint32_t LineCount);
 void DrawLargePixel16Sub1_2(uint32_t Tile, int32_t Offset, uint32_t StartPixel, uint32_t Pixels, uint32_t StartLine, uint32_t LineCount);
 #ifdef TILE_ROWS
-void DrawTileRow16(const TileSpan* Spans, uint32_t SpanCount, int32_t Offset, uint32_t StartLine, uint32_t LineCount, const uint8_t* Depths);
-void DrawTileRow16Add(const TileSpan* Spans, uint32_t SpanCount, int32_t Offset, uint32_t StartLine, uint32_t LineCount, const uint8_t* Depths);
-void DrawTileRow16Add1_2(const TileSpan* Spans, uint32_t SpanCount, int32_t Offset, uint32_t StartLine, uint32_t LineCount, const uint8_t* Depths);
-void DrawTileRow16FixedAdd1_2(const TileSpan* Spans, uint32_t SpanCount, int32_t Offset, uint32_t StartLine, uint32_t LineCount, const uint8_t* Depths);
-void DrawTileRow16Sub(const TileSpan* Spans, uint32_t SpanCount, int32_t Offset, uint32_t StartLine, uint32_t LineCount, const uint8_t* Depths);
-void DrawTileRow16Sub1_2(const TileSpan* Spans, uint32_t SpanCount, int32_t Offset, uint32_t StartLine, uint32_t LineCount, const uint8_t* Depths);
-void DrawTileRow16FixedSub1_2(const TileSpan* Spans, uint32_t SpanCount, int32_t Offset, uint32_t StartLine, uint32_t LineCount, const uint8_t* Depths);
+#define DECLARE_ROW_RENDERERS(NAME) \
+void DrawTileRow16##NAME(const TileSpan* Spans, uint32_t SpanCount, int32_t Offset, uint32_t StartLine, uint32_t LineCount, const uint8_t* Depths); \
+void DrawOBJTiles16##NAME(OBJTile* Tiles, OBJTile* End)
+DECLARE_ROW_RENDERERS();
+DECLARE_ROW_RENDERERS(Add);
+DECLARE_ROW_RENDERERS(Add1_2);
+DECLARE_ROW_RENDERERS(FixedAdd1_2);
+DECLARE_ROW_RENDERERS(Sub);
+DECLARE_ROW_RENDERERS(Sub1_2);
+DECLARE_ROW_RENDERERS(FixedSub1_2);
+static OBJTileRenderer DrawOBJTilesPtr;
+#define SET_ROW_RENDERERS(NAME) (DrawTileRowPtr = DrawTileRow16##NAME, DrawOBJTilesPtr = DrawOBJTiles16##NAME)
 #define SET_TILE_ROW_RENDERER(f) DrawTileRowPtr = (f)
 #else
+#define SET_ROW_RENDERERS(NAME)
 #define SET_TILE_ROW_RENDERER(f)
 #endif
 
@@ -508,6 +514,10 @@ void S9xStartScreenRefresh(void)
       IPPU.FrameCount = 0;
 }
 
+/* The flags in $213E for too many sprites or tiles on the lines down to Line */
+static uint8_t GetOBJLinesFlags(uint32_t Line);
+#define OBJ_RTO_FLAGS(Line) ((Line) < GFX.OBJGoodLines [0] ? 0 : GetOBJLinesFlags(Line))
+
 void RenderLine(uint8_t C)
 {
    if (IPPU.RenderThisFrame)
@@ -554,7 +564,7 @@ void RenderLine(uint8_t C)
       /* XXX: Check ForceBlank? Or anything else? */
       if (IPPU.OBJChanged)
          S9xSetupOBJ();
-      PPU.RangeTimeOver |= GFX.OBJLines[C].RTOFlags;
+      PPU.RangeTimeOver |= OBJ_RTO_FLAGS(C);
    }
 }
 
@@ -599,7 +609,7 @@ static INLINE void SelectTileRenderer(bool normal)
          DrawTilePtr = DrawTile16;
          DrawClippedTilePtr = DrawClippedTile16;
          DrawLargePixelPtr = DrawLargePixel16;
-         SET_TILE_ROW_RENDERER(DrawTileRow16);
+         SET_ROW_RENDERERS();
       }
    }
    else
@@ -609,7 +619,7 @@ static INLINE void SelectTileRenderer(bool normal)
          case 0x00:
             DrawTilePtr = DrawTile16Add;
             DrawClippedTilePtr = DrawClippedTile16Add;
-            SET_TILE_ROW_RENDERER(DrawTileRow16Add);
+            SET_ROW_RENDERERS(Add);
             DrawLargePixelPtr = DrawLargePixel16Add;
             break;
          case 0x40:
@@ -617,21 +627,21 @@ static INLINE void SelectTileRenderer(bool normal)
             {
                DrawTilePtr = DrawTile16Add1_2;
                DrawClippedTilePtr = DrawClippedTile16Add1_2;
-               SET_TILE_ROW_RENDERER(DrawTileRow16Add1_2);
+               SET_ROW_RENDERERS(Add1_2);
             }
             else
             {
                /* Fixed colour addition */
                DrawTilePtr = DrawTile16FixedAdd1_2;
                DrawClippedTilePtr = DrawClippedTile16FixedAdd1_2;
-               SET_TILE_ROW_RENDERER(DrawTileRow16FixedAdd1_2);
+               SET_ROW_RENDERERS(FixedAdd1_2);
             }
             DrawLargePixelPtr = DrawLargePixel16Add1_2;
             break;
          case 0x80:
             DrawTilePtr = DrawTile16Sub;
             DrawClippedTilePtr = DrawClippedTile16Sub;
-            SET_TILE_ROW_RENDERER(DrawTileRow16Sub);
+            SET_ROW_RENDERERS(Sub);
             DrawLargePixelPtr = DrawLargePixel16Sub;
             break;
          case 0xC0:
@@ -639,14 +649,14 @@ static INLINE void SelectTileRenderer(bool normal)
             {
                DrawTilePtr = DrawTile16Sub1_2;
                DrawClippedTilePtr = DrawClippedTile16Sub1_2;
-               SET_TILE_ROW_RENDERER(DrawTileRow16Sub1_2);
+               SET_ROW_RENDERERS(Sub1_2);
             }
             else
             {
                /* Fixed colour substraction */
                DrawTilePtr = DrawTile16FixedSub1_2;
                DrawClippedTilePtr = DrawClippedTile16FixedSub1_2;
-               SET_TILE_ROW_RENDERER(DrawTileRow16FixedSub1_2);
+               SET_ROW_RENDERERS(FixedSub1_2);
             }
             DrawLargePixelPtr = DrawLargePixel16Sub1_2;
             break;
@@ -654,218 +664,244 @@ static INLINE void SelectTileRenderer(bool normal)
    }
 }
 
+/* The tiles that a line can have before some are dropped, from the last sprite's
+ * on */
+#define OBJ_TILES_MAX (reduce_sprite_flicker ? 60 : 34)
+
+/* Which sprites are on the picture, and where, and on which lines there are too
+ * many */
+static void SetOBJShapes(void)
+{
+   /* width and height of the small sprites, and of the large ones */
+   static const uint8_t Sizes [8][2][2] =
+   {
+      {{ 8,  8}, {16, 16}},
+      {{ 8,  8}, {32, 32}},
+      {{ 8,  8}, {64, 64}},
+      {{16, 16}, {32, 32}},
+      {{16, 16}, {64, 64}},
+      {{32, 32}, {64, 64}},
+      {{16, 32}, {32, 64}},
+      {{16, 32}, {32, 32}}
+   };
+   const uint8_t (* const Size) [2] = Sizes [PPU.OBJSizeSelect & 7];
+   const uint8_t First = PPU.FirstSprite;
+   /* From line to line, how many more tiles there are, and from bit 16 on how
+    * many more sprites. The sum has bit 15 or bit 31 set if it is too many. */
+   uint32_t Change [SNES_HEIGHT_EXTENDED + 1];
+   uint32_t Sum = ((0x7fff - 32) << 16) | (0x7fff - OBJ_TILES_MAX);
+   uint32_t Good = 0;
+   uint32_t n = 0;
+   uint32_t i;
+
+   memset(Change, 0, sizeof(Change));
+   memset(GFX.OBJGroups, 0, sizeof(GFX.OBJGroups));
+   for (i = 0; i < 128; i++)
+   {
+      const uint32_t S = (First + i) & 0x7f;
+      const SOBJ* const o = &PPU.OBJ [S];
+      const uint32_t Width = Size [o->Size != 0][0];
+      const uint32_t Height = Size [o->Size != 0][1];
+      const uint32_t Y = o->VPos & 0xff;
+      const uint32_t End = Y + Height;
+      int32_t X = o->HPos;
+      uint32_t Tiles, Group;
+      OBJShape* Shape;
+
+      if (Y >= SNES_HEIGHT_EXTENDED && End <= 256)
+         continue;
+      if (X == -256)
+         X = 256;
+      if (X <= -(int32_t) Width || X > 256)
+         continue;
+
+      if (X < 0)
+         Tiles = (Width + X + 7) >> 3;
+      else if (X + Width >= 257)
+         Tiles = (257 - X + 7) >> 3;
+      else
+         Tiles = Width >> 3;
+      GFX.OBJVisibleTiles [S] = Tiles;
+      GFX.OBJList [n++] = S;
+      Shape = &GFX.OBJShapes [S];
+      Shape->X = X;
+      Shape->Tile = (o->Name & 0x1ff) | (o->Palette << 10) | (o->HFlip ? H_FLIP : 0) | (o->VFlip ? V_FLIP : 0);
+      Shape->Y = Y;
+      Shape->Width = Width;
+      Shape->Height = Height;
+      Shape->Depth = (o->Priority + 1) * 4;
+
+      Tiles |= 1 << 16;
+      if (Y < SNES_HEIGHT_EXTENDED)
+      {
+         Change [Y] += Tiles;
+         Change [End < SNES_HEIGHT_EXTENDED ? End : SNES_HEIGHT_EXTENDED] -= Tiles;
+      }
+      if (End > 256)
+      {
+         Change [0] += Tiles;
+         Change [End - 256] -= Tiles;
+      }
+      if (X == 256)
+         continue;    /* it counts, but there is nothing to see */
+      for (Group = Y >> 3; Group <= (End - 1) >> 3; Group++)
+         GFX.OBJGroups [Group & 31][i >> 5] |= 0x80000000u >> (i & 31);
+   }
+
+   GFX.OBJCount = n;
+   GFX.OBJFirst = First;
+
+   /* from the last line to the first one */
+   for (i = 0; i < SNES_HEIGHT_EXTENDED; i++)
+      Sum += Change [i];
+   for (i = SNES_HEIGHT_EXTENDED; i-- > 0;)
+   {
+      Good = (Sum & 0x80008000u) ? 0 : Good + 1;
+      GFX.OBJGoodLines [i] = Good;
+      Sum -= Change [i];
+   }
+}
+
+/* The sprite's line that is on line "line" of its shape: yes, Width not Height.
+ * It so happens that the sprites with H = 2 * W flip as two W * W sprites. */
+#define OBJ_LINE(Shape, line) (((Shape)->Tile & V_FLIP) ? (line) ^ ((Shape)->Width - 1) : (line))
+
+/* GFX.OBJLines, if the same sprite is the first one on all lines */
+static void SetOBJLines(void)
+{
+   uint8_t LineOBJ [SNES_HEIGHT_EXTENDED];
+   uint32_t Y, i;
+
+   for (Y = 0; Y < SNES_HEIGHT_EXTENDED; Y++)
+   {
+      LineOBJ [Y] = 0;
+      GFX.OBJLines [Y].RTOFlags = 0;
+      GFX.OBJLines [Y].Tiles = OBJ_TILES_MAX;
+   }
+   for (i = 0; i < GFX.OBJCount; i++)
+   {
+      const uint8_t S = GFX.OBJList [i];
+      const OBJShape* const Shape = &GFX.OBJShapes [S];
+      uint8_t line;
+
+      for (line = 0, Y = Shape->Y; line < Shape->Height; Y = (Y + 1) & 0xff, line++)
+      {
+         if (Y >= SNES_HEIGHT_EXTENDED || GFX.OBJGoodLines [Y])
+            continue;
+         if (LineOBJ [Y] >= 32)
+         {
+            GFX.OBJLines [Y].RTOFlags |= 0x40;
+            continue;
+         }
+         GFX.OBJLines [Y].Tiles -= GFX.OBJVisibleTiles [S];
+         if (GFX.OBJLines [Y].Tiles < 0)
+            GFX.OBJLines [Y].RTOFlags |= 0x80;
+         GFX.OBJLines [Y].OBJ [LineOBJ [Y]].Sprite = S;
+         GFX.OBJLines [Y].OBJ [LineOBJ [Y]].Line = OBJ_LINE(Shape, line);
+         LineOBJ [Y]++;
+      }
+   }
+   for (Y = 0; Y < SNES_HEIGHT_EXTENDED; Y++) /* Add the sentinel */
+      GFX.OBJLines [Y].OBJ [LineOBJ [Y]].Sprite = -1;
+}
+
+/* The same if the first one is OBJFirst + Y on line Y */
+static void SetOBJLinesByLine(void)
+{
+   /* First, find out which sprites are on which lines */
+   uint8_t OBJOnLine [SNES_HEIGHT_EXTENDED][128];
+   /* We only initialise this per line, as needed. [Neb]
+    * Bonus: We can quickly avoid looping if a line has no OBJs. */
+   bool AnyOBJOnLine [SNES_HEIGHT_EXTENDED];
+   uint32_t Y, i;
+
+   memset(AnyOBJOnLine, false, sizeof(AnyOBJOnLine));
+   for (i = 0; i < GFX.OBJCount; i++)
+   {
+      const uint8_t S = GFX.OBJList [i];
+      const OBJShape* const Shape = &GFX.OBJShapes [S];
+      uint8_t line;
+
+      for (line = 0, Y = Shape->Y; line < Shape->Height; Y = (Y + 1) & 0xff, line++)
+      {
+         if (Y >= SNES_HEIGHT_EXTENDED)
+            continue;
+         if (!AnyOBJOnLine [Y])
+         {
+            memset(OBJOnLine [Y], 0, 128);
+            AnyOBJOnLine [Y] = true;
+         }
+         OBJOnLine [Y][S] = OBJ_LINE(Shape, line) | 0x80;
+      }
+   }
+
+   /* Now go through and pull out those OBJ that are actually visible. */
+   for (Y = 0; Y < SNES_HEIGHT_EXTENDED; Y++)
+   {
+      uint32_t j = 0;
+
+      GFX.OBJLines [Y].RTOFlags = 0;
+      GFX.OBJLines [Y].Tiles = OBJ_TILES_MAX;
+      if (AnyOBJOnLine [Y])
+      {
+         uint8_t FirstSprite = (GFX.OBJFirst + Y) & 0x7F;
+         uint8_t S = FirstSprite;
+         do
+         {
+            if (OBJOnLine [Y][S])
+            {
+               if (j >= 32)
+               {
+                  GFX.OBJLines [Y].RTOFlags |= 0x40;
+                  break;
+               }
+               GFX.OBJLines [Y].Tiles -= GFX.OBJVisibleTiles [S];
+               if (GFX.OBJLines [Y].Tiles < 0)
+                  GFX.OBJLines [Y].RTOFlags |= 0x80;
+               GFX.OBJLines [Y].OBJ [j].Sprite = S;
+               GFX.OBJLines [Y].OBJ [j++].Line = OBJOnLine [Y][S] & ~0x80;
+            }
+            S = (S + 1) & 0x7F;
+         } while (S != FirstSprite);
+      }
+      GFX.OBJLines [Y].OBJ [j].Sprite = -1;
+   }
+}
+
+/* For lines with too many: they are rare, and often out of sight below the
+ * picture, where games put the sprites that they don't need. So this waits
+ * until one of them is drawn. */
+static void PrepareOBJLines(void)
+{
+   uint32_t Y;
+
+   if (GFX.OBJLinesReady)
+      return;
+   GFX.OBJLinesReady = true;
+   if (GFX.OBJFirstByLine)
+      SetOBJLinesByLine();
+   else
+      SetOBJLines();
+   for (Y = 1; Y < SNES_HEIGHT_EXTENDED; Y++)
+      GFX.OBJLines [Y].RTOFlags |= GFX.OBJLines [Y - 1].RTOFlags;
+}
+
+static uint8_t GetOBJLinesFlags(uint32_t Line)
+{
+   PrepareOBJLines();
+   return GFX.OBJLines [Line].RTOFlags;
+}
+
+/* OK, we have three cases here. Either there's no priority, priority is normal
+ * FirstSprite, or priority is FirstSprite+Y. The first two are easy, the last
+ * is somewhat more ... interesting. */
 void S9xSetupOBJ(void)
 {
-   int32_t Height;
-   uint8_t S;
-   int32_t SmallWidth, SmallHeight;
-   int32_t LargeWidth, LargeHeight;
-
-   switch (PPU.OBJSizeSelect)
-   {
-      case 0:
-         SmallWidth = SmallHeight = 8;
-         LargeWidth = LargeHeight = 16;
-         break;
-      case 1:
-         SmallWidth = SmallHeight = 8;
-         LargeWidth = LargeHeight = 32;
-         break;
-      case 2:
-         SmallWidth = SmallHeight = 8;
-         LargeWidth = LargeHeight = 64;
-         break;
-      case 3:
-         SmallWidth = SmallHeight = 16;
-         LargeWidth = LargeHeight = 32;
-         break;
-      case 4:
-         SmallWidth = SmallHeight = 16;
-         LargeWidth = LargeHeight = 64;
-         break;
-      default:
-      case 5:
-         SmallWidth = SmallHeight = 32;
-         LargeWidth = LargeHeight = 64;
-         break;
-      case 6:
-         SmallWidth = 16;
-         SmallHeight = 32;
-         LargeWidth = 32;
-         LargeHeight = 64;
-         break;
-      case 7:
-         SmallWidth = 16;
-         SmallHeight = 32;
-         LargeWidth = LargeHeight = 32;
-         break;
-   }
-   /* OK, we have three cases here. Either there's no priority, priority is
-    * normal FirstSprite, or priority is FirstSprite+Y. The first two are
-    * easy, the last is somewhat more ... interesting. So we split them up. */
-
-   GFX.OBJFirst = PPU.FirstSprite;
+   SetOBJShapes();
    GFX.OBJFirstByLine = PPU.OAMPriorityRotation && (PPU.OAMFlip & PPU.OAMAddr & 1);
-   if (!GFX.OBJFirstByLine)
-   {
-      int32_t Y;
-      int32_t i;
-      uint8_t FirstSprite;
-      /* normal case */
-      uint8_t LineOBJ[SNES_HEIGHT_EXTENDED];
-      memset(LineOBJ, 0, sizeof(LineOBJ));
-      for (i = 0; i < SNES_HEIGHT_EXTENDED; i++)
-      {
-         GFX.OBJLines[i].RTOFlags = 0;
-         GFX.OBJLines[i].Tiles = (reduce_sprite_flicker ? 60 : 34);
-      }
-      FirstSprite = PPU.FirstSprite;
-      S = FirstSprite;
-      do
-      {
-         int32_t HPos;
-         if (PPU.OBJ[S].Size)
-         {
-            GFX.OBJWidths[S] = LargeWidth;
-            Height = LargeHeight;
-         }
-         else
-         {
-            GFX.OBJWidths[S] = SmallWidth;
-            Height = SmallHeight;
-         }
-         HPos = PPU.OBJ[S].HPos;
-         if (HPos == -256)
-            HPos = 256;
-         if (HPos > -GFX.OBJWidths[S] && HPos <= 256)
-         {
-            uint8_t line, Y;
-            if (HPos < 0)
-               GFX.OBJVisibleTiles[S] = (GFX.OBJWidths[S] + HPos + 7) >> 3;
-            else if (HPos + GFX.OBJWidths[S] >= 257)
-               GFX.OBJVisibleTiles[S] = (257 - HPos + 7) >> 3;
-            else
-               GFX.OBJVisibleTiles[S] = GFX.OBJWidths[S] >> 3;
-            for (line = 0, Y = (uint8_t)(PPU.OBJ[S].VPos & 0xff); line < Height; Y++, line++)
-            {
-               if (Y >= SNES_HEIGHT_EXTENDED)
-                  continue;
-               if (LineOBJ[Y] >= 32)
-               {
-                  GFX.OBJLines[Y].RTOFlags |= 0x40;
-                  continue;
-               }
-               GFX.OBJLines[Y].Tiles -= GFX.OBJVisibleTiles[S];
-               if (GFX.OBJLines[Y].Tiles < 0)
-                  GFX.OBJLines[Y].RTOFlags |= 0x80;
-               GFX.OBJLines[Y].OBJ[LineOBJ[Y]].Sprite = S;
-               if (PPU.OBJ[S].VFlip)
-               {
-                  /* Yes, Width not Height. It so happens that the
-                   * sprites with H = 2 * W flip as two W * W sprites. */
-                  GFX.OBJLines[Y].OBJ[LineOBJ[Y]].Line = line ^ (GFX.OBJWidths[S] - 1);
-               }
-               else
-                  GFX.OBJLines[Y].OBJ[LineOBJ[Y]].Line = line;
-               LineOBJ[Y]++;
-            }
-         }
-         S = (S + 1) & 0x7F;
-      } while (S != FirstSprite);
-
-      for (Y = 0; Y < SNES_HEIGHT_EXTENDED; Y++) /* Add the sentinel */
-         GFX.OBJLines[Y].OBJ[LineOBJ[Y]].Sprite = -1;
-      for (Y = 1; Y < SNES_HEIGHT_EXTENDED; Y++)
-         GFX.OBJLines[Y].RTOFlags |= GFX.OBJLines[Y - 1].RTOFlags;
-   }
-   else /* evil FirstSprite+Y case */
-   {
-      int32_t j, Y;
-      /* First, find out which sprites are on which lines */
-      uint8_t OBJOnLine[SNES_HEIGHT_EXTENDED][128];
-      /* We only initialise this per line, as needed. [Neb]
-       * Bonus: We can quickly avoid looping if a line has no OBJs. */
-      bool AnyOBJOnLine[SNES_HEIGHT_EXTENDED];
-      memset(AnyOBJOnLine, false, sizeof(AnyOBJOnLine));
-
-      for (S = 0; S < 128; S++)
-      {
-         int32_t HPos;
-         if (PPU.OBJ[S].Size)
-         {
-            GFX.OBJWidths[S] = LargeWidth;
-            Height = LargeHeight;
-         }
-         else
-         {
-            GFX.OBJWidths[S] = SmallWidth;
-            Height = SmallHeight;
-         }
-         HPos = PPU.OBJ[S].HPos;
-         if (HPos == -256)
-            HPos = 256;
-         if (HPos > -GFX.OBJWidths[S] && HPos <= 256)
-         {
-            uint8_t line, Y;
-            if (HPos < 0)
-               GFX.OBJVisibleTiles[S] = (GFX.OBJWidths[S] + HPos + 7) >> 3;
-            else if (HPos + GFX.OBJWidths[S] >= 257)
-               GFX.OBJVisibleTiles[S] = (257 - HPos + 7) >> 3;
-            else
-               GFX.OBJVisibleTiles[S] = GFX.OBJWidths[S] >> 3;
-            for (line = 0, Y = (uint8_t)(PPU.OBJ[S].VPos & 0xff); line < Height; Y++, line++)
-            {
-               if (Y >= SNES_HEIGHT_EXTENDED)
-                  continue;
-               if (!AnyOBJOnLine[Y])
-               {
-                  memset(OBJOnLine[Y], 0, 128);
-                  AnyOBJOnLine[Y] = true;
-               }
-               if (PPU.OBJ[S].VFlip)
-               {
-                  /* Yes, Width not Height. It so happens that the
-                   * sprites with H=2*W flip as two WxW sprites. */
-                  OBJOnLine[Y][S] = (line ^ (GFX.OBJWidths[S] - 1)) | 0x80;
-               }
-               else
-                  OBJOnLine[Y][S] = line | 0x80;
-            }
-         }
-      }
-
-      /* Now go through and pull out those OBJ that are actually visible. */
-      for (Y = 0; Y < SNES_HEIGHT_EXTENDED; Y++)
-      {
-         GFX.OBJLines[Y].RTOFlags = Y ? GFX.OBJLines[Y - 1].RTOFlags : 0;
-         GFX.OBJLines[Y].Tiles = (reduce_sprite_flicker ? 60 : 34);
-         j = 0;
-         if (AnyOBJOnLine[Y])
-         {
-            uint8_t FirstSprite = (PPU.FirstSprite + Y) & 0x7F;
-            S = FirstSprite;
-            do
-            {
-               if (OBJOnLine[Y][S])
-               {
-                  if (j >= 32)
-                  {
-                     GFX.OBJLines[Y].RTOFlags |= 0x40;
-                     break;
-                  }
-                  GFX.OBJLines[Y].Tiles -= GFX.OBJVisibleTiles[S];
-                  if (GFX.OBJLines[Y].Tiles < 0)
-                     GFX.OBJLines[Y].RTOFlags |= 0x80;
-                  GFX.OBJLines[Y].OBJ[j].Sprite = S;
-                  GFX.OBJLines[Y].OBJ[j++].Line = OBJOnLine[Y][S] & ~0x80;
-               }
-               S = (S + 1) & 0x7F;
-            } while (S != FirstSprite);
-         }
-         GFX.OBJLines[Y].OBJ[j].Sprite = -1;
-      }
-   }
-
+   if (GFX.OBJFirstByLine)
+      memset(GFX.OBJGoodLines, 0, sizeof(GFX.OBJGoodLines));
+   GFX.OBJLinesReady = false;
    IPPU.OBJChanged = false;
 }
 
@@ -928,70 +964,163 @@ static void GetOBJWindows(const ClipData* Clip, OBJWindow Windows [7])
 /* What is drawn next begins at row y */
 #define SET_ROW_COLOURS(y) (GFX.RowColours = GFX.Colours + ((y) - GFX.StartY) * GFX.ColourStep)
 
-/* One sprite's tiles, on Count lines from the one at Offset on. Line is which of
- * the sprite's lines comes first; all of them are in the same row of tiles. No
- * more than MaxTiles tiles are drawn. */
-static void DrawOBJTiles(int32_t S, uint32_t Line, uint32_t Count, int32_t Offset, int32_t MaxTiles, const OBJWindow* Windows)
+/* A part of the picture where sprites are drawn */
+typedef struct
 {
-   uint32_t BaseTile = (((Line << 1) + (PPU.OBJ[S].Name & 0xf0)) & 0xf0) | (PPU.OBJ[S].Name & 0x100) | (PPU.OBJ[S].Palette << 10);
-   uint32_t TileX = PPU.OBJ[S].Name & 0x0f;
-   uint32_t TileLine = (Line & 7) * 8;
-   int32_t TileInc = 1;
-   int32_t X = PPU.OBJ[S].HPos;
-   int32_t O;
-   bool WinStat = true;
-   int32_t WinIdx = 0, NextPos = -1000;
+   int32_t Left, Right;
+} OBJRange;
 
-   if (PPU.OBJ[S].HFlip)
-   {
-      TileX = (TileX + (GFX.OBJWidths[S] >> 3) - 1) & 0x0f;
-      BaseTile |= H_FLIP;
-      TileInc = -1;
-   }
-   if (PPU.OBJ[S].VFlip)
-   {
-      /* These count from the tile's last line */
-      BaseTile |= V_FLIP;
-      TileLine = 56 - TileLine;
-   }
+/* What it takes to draw some of the tiles of a sprite */
+typedef struct
+{
+   int32_t  Offset;              /* of the first line in the picture, in pixels */
+   uint32_t Ranges;
+   OBJRange Range [4];
+#ifdef TILE_ROWS
+   /* the tiles for DrawOBJTiles16 and the like, and which one it is for: the
+    * sprites of the first four palettes have no colour math */
+   OBJTile* Next;                /* NULL if they are drawn one by one */
+   OBJTileRenderer Renderer, ByPalette [2];
+   OBJTile  List [OBJ_TILES_LIST + 2];
+#endif
+} OBJState;
 
-   if (X == -256)
-      X = 256;
-   for (O = Offset + X * (int32_t) GFX.PixSize; X <= 256 && X < PPU.OBJ[S].HPos + GFX.OBJWidths[S]; TileX = (TileX + TileInc) & 0x0f, X += 8, O += 8 * GFX.PixSize)
+/* Where the windows let sprites through */
+static void GetOBJRanges(OBJState* d)
+{
+   OBJWindow Windows [7];
+   uint32_t i, n = 0;
+   bool Inside = false;
+
+   GetOBJWindows(GFX.pCurrentClip, Windows);
+   for (i = 0; i < 7; i++)
    {
-      if (X < -7 || --MaxTiles < 0 || X == 256)
-         continue;
-      if (X >= NextPos)
+      if (Windows [i].Value && !Inside)
       {
-         for (; WinIdx < 7 && Windows[WinIdx].Pos <= X; WinIdx++);
-         if (WinIdx == 0)
-            WinStat = false;
+         d->Range [n].Left = Windows [i].Pos;
+         Inside = true;
+      }
+      else if (!Windows [i].Value && Inside)
+      {
+         d->Range [n++].Right = Windows [i].Pos;
+         Inside = false;
+      }
+      if (Windows [i].Pos == 1000)
+         break;
+   }
+   d->Ranges = n;
+}
+
+#ifdef TILE_ROWS
+static void DrawOBJList(OBJState* d)
+{
+   if (d->Next != d->List)
+      (*d->Renderer)(d->List, d->Next);
+   d->Next = d->List;
+}
+#endif
+
+/* One sprite's tiles, on Count lines from line Y of the picture on. Line is
+ * which of the sprite's lines comes first; all of them are in the same row of
+ * tiles. No more than MaxTiles tiles are drawn. */
+static INLINE void DrawOBJTiles(OBJState* d, const OBJShape* Shape, uint32_t Line, uint32_t Count, uint32_t Y, int32_t MaxTiles, uint8_t D)
+{
+   const uint32_t Tile = Shape->Tile;
+   const int32_t TileInc = (Tile & H_FLIP) ? -1 : 1;
+   uint32_t TileX = Tile & 0x0f;
+   int32_t X = Shape->X;
+   int32_t End = X + Shape->Width;
+
+   if (Tile & H_FLIP)
+      TileX += (Shape->Width >> 3) - 1;
+   if (X < -7)
+   {
+      const int32_t Outside = -X >> 3;
+      X += Outside * 8;
+      TileX += Outside * TileInc;
+   }
+   if (End > 256)
+      End = 256;
+   if (End - X > MaxTiles * 8)
+      End = X + MaxTiles * 8;
+
+#ifdef TILE_ROWS
+   if (d->Next)
+   {
+      const uint32_t Bits = (Tile & (H_FLIP | V_FLIP)) | Count | ((uint32_t) (Shape->Depth + D) << 16);
+      const uint16_t* const Colours = GFX.Colours + ((Y << GFX.TwoRows) - GFX.StartY) * GFX.ColourStep + 128 + ((Tile >> 10) & 7) * 16;
+      const uint32_t Row = ((BG.TileAddress + ((Tile & 0x100) ? BG.NameSelect : 0)) >> 5) + (((Line << 1) + (Tile & 0xf0)) & 0xf0) + (Tile & 0x100);
+      const OBJTileRenderer Renderer = d->ByPalette [(Tile >> 12) & 1];
+      int32_t Offset = d->Offset + X;
+      OBJTile* t;
+
+      if (Renderer != d->Renderer || d->Next > d->List + OBJ_TILES_LIST - 32)
+      {
+         DrawOBJList(d);
+         d->Renderer = Renderer;
+      }
+      t = d->Next;
+      for (; X < End; X += 8, Offset += 8, TileX += TileInc)
+      {
+         const uint32_t Number = (Row + (TileX & 0x0f)) & 0x7ff;
+         uint8_t* const Cache = BG.Buffer + (Number << 6);
+         uint32_t State = BG.Buffered [Number];
+
+         if (!State)
+            State = BG.Buffered [Number] = ConvertTile(Cache, Number << 5);
+         if (State == BLANK_TILE)
+            continue;
+         t->Lines = Cache + (Line & 7) * 8;
+         t->Colours = Colours;
+         t->Offset = Offset;
+         t->Bits = Bits;
+         if (X >= d->Range [0].Left && X + 8 <= d->Range [0].Right)
+            t++;
          else
-            WinStat = Windows[WinIdx - 1].Value;
-         NextPos = (WinIdx < 7) ? Windows[WinIdx].Pos : 1000;
-      }
-
-      if (X + 8 < NextPos)
-      {
-         if (WinStat)
-            (*DrawTilePtr)(BaseTile | TileX, O, TileLine, Count);
-      }
-      else
-      {
-         int32_t x = X;
-         while (x < X + 8)
          {
-            if (WinStat)
-               (*DrawClippedTilePtr)(BaseTile | TileX, O, x - X, NextPos - x, TileLine, Count);
-            x = NextPos;
-            for (; WinIdx < 7 && Windows[WinIdx].Pos <= x; WinIdx++);
-            if (WinIdx == 0)
-               WinStat = false;
+            uint32_t i;
+
+            for (i = 0; i < d->Ranges; i++)
+            {
+               const int32_t Start = d->Range [i].Left > X ? d->Range [i].Left - X : 0;
+               const int32_t Stop = d->Range [i].Right < X + 8 ? d->Range [i].Right - X : 8;
+
+               if (Start >= Stop)
+                  continue;
+               t->Lines = Cache + (Line & 7) * 8;
+               t->Colours = Colours;
+               t->Offset = Offset;
+               t->Bits = Bits | OBJ_TILE_CLIP(Start, Stop);
+               t++;
+            }
+         }
+      }
+      d->Next = t;
+      return;
+   }
+#endif
+   {
+      const uint32_t BaseTile = (((Line << 1) + (Tile & 0xf0)) & 0xf0) | (Tile & ~0xffu);
+      /* This counts from the tile's last line if it's upside down */
+      const uint32_t TileLine = (Tile & V_FLIP) ? 56 - (Line & 7) * 8 : (Line & 7) * 8;
+      int32_t Offset = d->Offset + X * (int32_t) GFX.PixSize;
+
+      GFX.Z2 = Shape->Depth + D;
+      for (; X < End; X += 8, Offset += 8 * GFX.PixSize, TileX += TileInc)
+      {
+         uint32_t i;
+
+         for (i = 0; i < d->Ranges; i++)
+         {
+            const int32_t Start = d->Range [i].Left > X ? d->Range [i].Left - X : 0;
+            const int32_t Stop = d->Range [i].Right < X + 8 ? d->Range [i].Right - X : 8;
+
+            if (Start >= Stop)
+               continue;
+            if (Stop - Start == 8)
+               (*DrawTilePtr)(BaseTile | (TileX & 0x0f), Offset, TileLine, Count);
             else
-               WinStat = Windows[WinIdx - 1].Value;
-            NextPos = (WinIdx < 7) ? Windows[WinIdx].Pos : 1000;
-            if (NextPos > X + 8)
-               NextPos = X + 8;
+               (*DrawClippedTilePtr)(BaseTile | (TileX & 0x0f), Offset, Start, Stop - Start, TileLine, Count);
          }
       }
    }
@@ -1001,13 +1130,150 @@ static void DrawOBJTiles(int32_t S, uint32_t Line, uint32_t Count, int32_t Offse
  * no good either: it's what a row of tiles has. */
 #define OBJ_LINES 8
 
+/* The renderers for a sprite, if they aren't drawn from a list */
+#define SELECT_OBJ_RENDERER(Shape) \
+   do { \
+      if (OnMain && SUB_OR_ADD(4)) \
+         SelectTileRenderer(!GFX.Pseudo && !((Shape)->Tile & 0x1000)); \
+   } while (0)
+
+/* The sprites on lines Y to EndY if they have too many or OBJFirstByLine is set. A
+ * line where some tiles are left out, or with an order of its own, is drawn alone. */
+static void DrawOBJSByLine(OBJState* d, bool OnMain, uint32_t Y, uint32_t EndY, uint32_t Pitch, uint8_t D)
+{
+   const int32_t Offset = d->Offset;
+   const uint32_t StartY = Y;
+   uint32_t Lines, i, n;
+
+   PrepareOBJLines();
+   for (; Y <= EndY; Y += Lines)
+   {
+      const OBJOnLine* Next [OBJ_LINES];     /* on each line */
+      int32_t Tiles = GFX.OBJLines [Y].Tiles;
+
+      Next [0] = GFX.OBJLines [Y].OBJ;
+      Lines = 1;
+      if (Tiles >= 0)
+      {
+         Tiles = 1000;
+         if (!GFX.OBJFirstByLine)
+            for (; Lines < OBJ_LINES && Y + Lines <= EndY && GFX.OBJLines [Y + Lines].Tiles >= 0; Lines++)
+               Next [Lines] = GFX.OBJLines [Y + Lines].OBJ;
+      }
+
+      for (;;)
+      {
+         uint32_t First = 128;
+         const OBJShape* Shape;
+         int32_t S;
+
+         for (i = 0; i < Lines; i++)
+            if (Next [i]->Sprite >= 0)
+            {
+               uint32_t Order = (Next [i]->Sprite - GFX.OBJFirst) & 0x7f;
+               if (Order < First)
+                  First = Order;
+            }
+         if (First == 128)
+            break;
+         S = (First + GFX.OBJFirst) & 0x7f;
+         Shape = &GFX.OBJShapes [S];
+
+         Tiles += GFX.OBJVisibleTiles [S];
+         if (Tiles > 0)
+            SELECT_OBJ_RENDERER(Shape);
+         for (i = 0; i < Lines; i += n)
+         {
+            uint32_t Line = Next [i]->Line;
+
+            n = 1;
+            if (Next [i]->Sprite != S)
+               continue;
+            Next [i]++;
+            /* the lines after that in the same row of tiles */
+            for (; i + n < Lines && Next [i + n]->Sprite == S && (Next [i + n]->Line ^ Line) < 8
+                 && Next [i + n]->Line == ((Shape->Tile & V_FLIP) ? Line - n : Line + n); n++)
+               Next [i + n]++;
+            if (Tiles > 0)
+            {
+               SET_ROW_COLOURS((Y + i) << GFX.TwoRows);
+               d->Offset = Offset + (Y + i - StartY) * Pitch;
+               DrawOBJTiles(d, Shape, Line, n, Y + i, Tiles, D);
+            }
+         }
+      }
+   }
+}
+
+#if defined(__GNUC__)
+#define FIRST_BIT(v) ((uint32_t) __builtin_clz(v))
+#else
+static INLINE uint32_t FIRST_BIT(uint32_t v)
+{
+   uint32_t n = 0;
+   for (; !(v & 0x80000000u); v <<= 1)
+      n++;
+   return n;
+}
+#endif
+
+/* The sprites on lines Y to Last, no more than OBJ_LINES, that all are good */
+static void DrawOBJSBySprite(OBJState* d, bool OnMain, uint32_t Y, uint32_t Last, uint32_t Pitch, uint8_t D)
+{
+   const int32_t Offset = d->Offset;
+   uint32_t w;
+
+   for (w = 0; w < 4; w++)
+   {
+      uint32_t Bits = GFX.OBJGroups [Y >> 3][w] | GFX.OBJGroups [Last >> 3][w];
+
+      while (Bits)
+      {
+         const uint32_t Bit = FIRST_BIT(Bits);
+         const OBJShape* const Shape = &GFX.OBJShapes [(GFX.OBJFirst + w * 32 + Bit) & 0x7f];
+         uint32_t Line = (Y - Shape->Y) & 0xff;
+         uint32_t From = Y;
+         uint32_t Count;
+
+         Bits &= ~(0x80000000u >> Bit);
+         if (Line >= Shape->Height)
+         {
+            /* it's not on the first line */
+            From = Shape->Y;
+            Line = 0;
+            if (From - Y > Last - Y)
+               continue;
+         }
+         Count = Shape->Height - Line;
+         if (Count > Last + 1 - From)
+            Count = Last + 1 - From;
+         SELECT_OBJ_RENDERER(Shape);
+         do
+         {
+            const uint32_t n = MIN(Count, 8 - (Line & 7));
+
+            d->Offset = Offset + (From - Y) * Pitch;
+            SET_ROW_COLOURS(From << GFX.TwoRows);
+            DrawOBJTiles(d, Shape, OBJ_LINE(Shape, Line), n, From, 1000, D);
+            Line += n;
+            From += n;
+            Count -= n;
+         } while (Count);
+      }
+   }
+}
+
 static void DrawOBJS(bool OnMain, uint8_t D)
 {
-   OBJWindow Windows [7];
+   OBJState d;
    const uint32_t Pitch = GFX.PPL << GFX.TwoRows;
+   const uint32_t EndY = GFX.EndY >> GFX.TwoRows;
    uint32_t Y = GFX.StartY >> GFX.TwoRows;
-   uint32_t Offset = GFX.StartY * GFX.PPL;
-   uint32_t Lines, i, n;
+   uint32_t Last;
+
+   GetOBJRanges(&d);
+   if (!d.Ranges)
+      return;
 
    BG.BitShift = 4;
    BG.TileShift = 5;
@@ -1020,8 +1286,11 @@ static void DrawOBJS(bool OnMain, uint8_t D)
    BG.NameSelect = PPU.OBJNameSelect;
    BG.DirectColourMode = false;
    GFX.PixSize = 1;
-   GetOBJWindows(GFX.pCurrentClip, Windows);
+   GFX.Z1 = D + 2;
 
+#ifdef TILE_ROWS
+   d.Next = NULL;
+#endif
    if (PPU.BGMode == 5 || PPU.BGMode == 6)
    {
       /* Bah, OnMain is never used except to determine if calling
@@ -1045,68 +1314,44 @@ static void DrawOBJS(bool OnMain, uint8_t D)
    {
       DrawTilePtr = DrawTile16;
       DrawClippedTilePtr = DrawClippedTile16;
-   }
-
-   GFX.Z1 = D + 2;
-
-   /* Several lines at a time, and all of their sprites from front to back. A
-    * line that has too many tiles, or another order, is on its own. */
-   for (; Y <= GFX.EndY >> GFX.TwoRows; Y += Lines, Offset += Lines * Pitch)
-   {
-      const OBJOnLine* Next [OBJ_LINES];     /* on each line */
-      int32_t Tiles = GFX.OBJLines[Y].Tiles;
-
-      Next [0] = GFX.OBJLines[Y].OBJ;
-      Lines = 1;
-      if (Tiles >= 0)
+#ifdef TILE_ROWS
+      if (!IPPU.HalfWidthPixels)
       {
-         Tiles = 1000;
-         if (!GFX.OBJFirstByLine)
-            for (; Lines < OBJ_LINES && Y + Lines <= GFX.EndY >> GFX.TwoRows && GFX.OBJLines[Y + Lines].Tiles >= 0; Lines++)
-               Next [Lines] = GFX.OBJLines[Y + Lines].OBJ;
-      }
-
-      for (;;)
-      {
-         uint32_t First = 128;
-         int32_t S;
-
-         for (i = 0; i < Lines; i++)
-            if (Next [i]->Sprite >= 0)
-            {
-               uint32_t Order = (Next [i]->Sprite - GFX.OBJFirst) & 0x7f;
-               if (Order < First)
-                  First = Order;
-            }
-         if (First == 128)
-            break;
-         S = (First + GFX.OBJFirst) & 0x7f;
-
-         Tiles += GFX.OBJVisibleTiles[S];
-         if (Tiles > 0 && OnMain && SUB_OR_ADD(4))
-            SelectTileRenderer(!GFX.Pseudo && PPU.OBJ [S].Palette < 4);
-         GFX.Z2 = (PPU.OBJ[S].Priority + 1) * 4 + D;
-
-         for (i = 0; i < Lines; i += n)
+         d.Next = d.List;
+         d.ByPalette [0] = d.ByPalette [1] = DrawOBJTiles16;
+         if (OnMain && SUB_OR_ADD(4))
          {
-            uint32_t Line = Next [i]->Line;
-
-            n = 1;
-            if (Next [i]->Sprite != S)
-               continue;
-            Next [i]++;
-            /* the lines after that in the same row of tiles */
-            for (; i + n < Lines && Next [i + n]->Sprite == S && (Next [i + n]->Line ^ Line) < 8
-                 && Next [i + n]->Line == (PPU.OBJ[S].VFlip ? Line - n : Line + n); n++)
-               Next [i + n]++;
-            if (Tiles > 0)
-            {
-               SET_ROW_COLOURS((Y + i) << GFX.TwoRows);
-               DrawOBJTiles(S, Line, n, Offset + i * Pitch, Tiles, Windows);
-            }
+            SelectTileRenderer(false);
+            d.ByPalette [1] = DrawOBJTilesPtr;
+            if (GFX.Pseudo)
+               d.ByPalette [0] = DrawOBJTilesPtr;
          }
+         d.Renderer = d.ByPalette [0];
+         OnMain = false;
+      }
+#endif
+   }
+
+   for (; Y <= EndY; Y = Last + 1)
+   {
+      const uint32_t Good = GFX.OBJGoodLines [Y];
+
+      d.Offset = (Y << GFX.TwoRows) * GFX.PPL;
+      if (Good)
+      {
+         Last = MIN(EndY, Y + MIN(Good, OBJ_LINES) - 1);
+         DrawOBJSBySprite(&d, OnMain, Y, Last, Pitch, D);
+      }
+      else
+      {
+         for (Last = Y; Last < EndY && !GFX.OBJGoodLines [Last + 1]; Last++);
+         DrawOBJSByLine(&d, OnMain, Y, Last, Pitch, D);
       }
    }
+#ifdef TILE_ROWS
+   if (d.Next)
+      DrawOBJList(&d);
+#endif
 }
 
 /* A background's tile map is made of one, two or four maps of 32x32 tiles. At
@@ -4233,7 +4478,7 @@ void S9xUpdateScreen(void)
       GFX.EndY = PPU.ScreenHeight - 1;
 
    /* XXX: Check ForceBlank? Or anything else? */
-   PPU.RangeTimeOver |= GFX.OBJLines[GFX.EndY].RTOFlags;
+   PPU.RangeTimeOver |= OBJ_RTO_FLAGS(GFX.EndY);
 
    if (GFX.Pseudo)
    {

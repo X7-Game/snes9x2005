@@ -25,7 +25,8 @@
  * the frame line by line and changes some registers on the way: scroll
  * registers (often on every line, as games do with HDMA), windows, colour
  * math, the fixed and backdrop colours, the mode 7 matrix, now and then the
- * mode itself.
+ * mode itself. Some frames are skipped. What $213E says about too many sprites
+ * has to be the same too, read at the end and now and then before.
  *
  * A case depends on nothing but its number: --seed N --cases 1 runs case N
  * again.
@@ -47,12 +48,14 @@ typedef struct
    bool (*start)(void);
    void (*vram)(const uint8_t*);
    void (*write)(uint16_t, uint8_t);
-   void (*begin_frame)(void);
+   uint8_t (*read)(uint16_t);
+   void (*begin_frame)(bool);
    int (*height)(void);
    void (*line)(int);
    void (*end_frame)(void);
    const uint8_t* (*picture)(int*, int*, int*);
    void (*fill)(uint8_t);
+   uint32_t flags;             /* what was read during the frame */
    double seconds;
 } Core;
 
@@ -90,7 +93,7 @@ static uint8_t byte(void)
 
 /* Everything a frame does is put on this list first, so that both cores get
  * exactly the same and a frame can be drawn again. */
-enum { OP_WRITE, OP_LINE };
+enum { OP_WRITE, OP_LINE, OP_READ };
 
 typedef struct
 {
@@ -104,6 +107,7 @@ static Op ops[MAX_OPS];
 static int op_count;
 static uint8_t vram[0x10000];
 static int mode;               /* the frame's first mode */
+static bool skipped;           /* nothing is drawn */
 static uint8_t brightness;     /* the last value for $2100 */
 
 static void w(uint16_t address, uint8_t value)
@@ -315,7 +319,7 @@ static uint8_t make_mode(int only)
 /* The changes on the way down the screen. each[] says how often (in percent
  * of the lines) every kind of them comes. */
 enum { EV_SCROLL, EV_SCROLL_ALL, EV_WINDOW, EV_MATH, EV_LAYERS, EV_MODE7, EV_MODE, EV_MAP,
-       EV_COLOUR, EV_VRAM, EV_SPRITES, EV_OAM, EV_MOSAIC, EV_BLANK, EV_SKY, EV_SETINI, EVENTS };
+       EV_COLOUR, EV_VRAM, EV_SPRITES, EV_OAM, EV_MOSAIC, EV_BLANK, EV_SKY, EV_SETINI, EV_FLAGS, EVENTS };
 
 static void make_frame(uint32_t number, int only_mode)
 {
@@ -336,6 +340,7 @@ static void make_frame(uint32_t number, int only_mode)
    colours = chance(50) ? 0 : below(100);
    few = chance(50) ? 0 : 1 + below(8);
    first_colour = byte();
+   skipped = chance(4);
 
    make_vram();
    m = make_mode(only_mode);
@@ -476,6 +481,12 @@ static void make_frame(uint32_t number, int only_mode)
          setini ^= byte() & (chance(15) ? 0x4d : 0x49);
          w(0x2133, setini);
       }
+      if (chance(each[EV_FLAGS]) && op_count < MAX_OPS)
+      {
+         ops[op_count].op = OP_READ;
+         ops[op_count].address = 0x213e;
+         ops[op_count++].value = 0;
+      }
       if (chance(each[EV_SKY]))
       {
          /* the fixed colour, the backdrop's, or both */
@@ -498,22 +509,26 @@ static void draw_frame(Core* c)
    int i, y = 0;
    bool begun = false;
 
+   c->flags = 0;
    c->vram(vram);
    for (i = 0; i < op_count; i++)
    {
       if (ops[i].op == OP_WRITE)
          c->write(ops[i].address, ops[i].value);
+      else if (ops[i].op == OP_READ)
+         c->flags = c->flags * 31 + c->read(ops[i].address);
       else
       {
          if (!begun)
          {
-            c->begin_frame();
+            c->begin_frame(!skipped);
             begun = true;
          }
          if (y < c->height())
             c->line(y++);
       }
    }
+   c->flags = c->flags * 31 + c->read(0x213e);
    c->end_frame();
 }
 
@@ -529,7 +544,10 @@ static void print_frame(void)
       {
          if (printed != y)
             printf("\nline %d:", y);
-         printf(" %04x=%02x", ops[i].address, ops[i].value);
+         if (ops[i].op == OP_READ)
+            printf(" read %04x", ops[i].address);
+         else
+            printf(" %04x=%02x", ops[i].address, ops[i].value);
          printed = y;
       }
    }
@@ -564,6 +582,12 @@ static bool compare(uint32_t number, bool quiet)
    if (different && !quiet)
       printf("case %u (mode %d): %d pixels differ, the first at %d,%d: %04x, not %04x\n", number, mode, different, fx, fy,
              ((const uint16_t*) (p0 + fy * pitch[0]))[fx], ((const uint16_t*) (p1 + fy * pitch[1]))[fx]);
+   if (core[0].flags != core[1].flags)
+   {
+      if (!quiet)
+         printf("case %u (mode %d%s): $213E is different\n", number, mode, skipped ? ", skipped" : "");
+      return false;
+   }
    return !different;
 }
 
@@ -590,6 +614,7 @@ static void load(Core* c, const char* file)
    *(void**) &c->start = find(so, file, "rt_start");
    *(void**) &c->vram = find(so, file, "rt_vram");
    *(void**) &c->write = find(so, file, "rt_write");
+   *(void**) &c->read = find(so, file, "rt_read");
    *(void**) &c->begin_frame = find(so, file, "rt_begin_frame");
    *(void**) &c->height = find(so, file, "rt_height");
    *(void**) &c->line = find(so, file, "rt_line");

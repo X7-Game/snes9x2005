@@ -627,6 +627,46 @@ TILE_INLINE void DrawTileRow(const int kind, const bool Many, const uint32_t Pal
    }
 }
 
+/* The tiles of sprites, from Tiles up to End. After that there has to be room
+ * for two more. They were chosen to be on the picture and to have something to
+ * draw, and each one has its own place, number of lines, palette and depth. */
+typedef void (*MaskedOBJRenderer)(const OBJTile* t, uint16_t* sp, uint8_t* dp, uint32_t z1, const TileMath* m);
+
+TILE_INLINE void DrawOBJTiles(const int kind, const uint32_t PalStep, MaskedOBJRenderer DrawMasked, const OBJTile* t, OBJTile* End)
+{
+   uint16_t* const sp = (uint16_t*) GFX.S;
+   const uint32_t z1 = ZTEST(GFX.Z1);
+   uint8_t* dp;
+   TileMath m;
+
+   dp = GetTileMath(kind, &m);
+   End[0].Lines = End[1].Lines = End[-1].Lines;
+   TILE_PREFETCH(t[0].Lines);
+   TILE_PREFETCH(t[1].Lines);
+   do
+   {
+      const uint32_t Bits = t->Bits;
+
+      TILE_PREFETCH(t[2].Lines);
+      if (TILE_UNLIKELY(Bits >> 24))
+         (*DrawMasked)(t, sp, dp, z1, &m);
+      else
+         DrawTileLines(kind, false, PalStep, Bits, t->Lines, sp + t->Offset, dp + t->Offset, Bits & 0xff, t->Colours, z1, X4(Bits >> 16), NULL, &m);
+   } while (++t != End);
+}
+
+TILE_INLINE void DrawOBJPart(const int kind, const OBJTile* t, uint16_t* sp, uint8_t* dp, uint32_t z1, const TileMath* m)
+{
+   const uint32_t StartPixel = t->Bits >> 28;
+   const uint32_t Width = ((t->Bits >> 24) & 15) - StartPixel;
+   uint32_t Mask [2];
+   TILE_CLIP_PREAMBLE_VARS();
+   TILE_CLIP_PREAMBLE_CODE();
+   Mask [0] = d1;
+   Mask [1] = d2;
+   DrawTileLines(kind, false, GFX.ColourStep, t->Bits, t->Lines, sp + t->Offset, dp + t->Offset, t->Bits & 0xff, t->Colours, z1, X4((t->Bits >> 16) & 0xff), Mask, m);
+}
+
 /* Mode 7: columns Left to Right - 1 of line Line. The background is a map of
  * 128 x 128 tiles, stretched and turned: the first pixel is at X, Y in it and
  * every next one DX, DY further, all in 1/256 pixels. A pixel's index has its
@@ -771,6 +811,21 @@ void DrawTileRow16##NAME(const TileSpan* Spans, uint32_t SpanCount, int32_t Offs
       DrawRowManyColours##NAME(Spans, SpanCount, Offset, StartLine, LineCount, Depths); \
    else \
       DrawTileRow(KIND, false, 0, DrawMasked##NAME, Spans, SpanCount, Offset, StartLine, LineCount, Depths); \
+} \
+static void DrawMaskedOBJ##NAME(const OBJTile* t, uint16_t* sp, uint8_t* dp, uint32_t z1, const TileMath* m) \
+{ \
+   DrawOBJPart(KIND, t, sp, dp, z1, m); \
+} \
+TILE_NOINLINE void DrawOBJLineColours##NAME(const OBJTile* Tiles, OBJTile* End) \
+{ \
+   DrawOBJTiles(KIND, PALETTE_LINES, DrawMaskedOBJ##NAME, Tiles, End); \
+} \
+void DrawOBJTiles16##NAME(OBJTile* Tiles, OBJTile* End) \
+{ \
+   if (TILE_UNLIKELY(GFX.ColourStep)) \
+      DrawOBJLineColours##NAME(Tiles, End); \
+   else \
+      DrawOBJTiles(KIND, 0, DrawMaskedOBJ##NAME, Tiles, End); \
 }
 
 TILE_FUNCTIONS(, TILE_PLAIN)

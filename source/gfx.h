@@ -17,6 +17,8 @@ void S9xUpdateScreen(void);
 void RenderLine(uint8_t line);
 void S9xBuildDirectColourMaps(void);
 
+uint8_t ConvertTile(uint8_t* pCache, uint32_t TileAddr);
+
 bool S9xInitGFX(void);
 void S9xDeinitGFX(void);
 
@@ -32,6 +34,17 @@ typedef struct
    int8_t  Sprite;
    uint8_t Line;
 } OBJOnLine;
+
+/* A sprite as it is on the picture, with the size that $2101 gives it */
+typedef struct
+{
+   int16_t  X;             /* its left edge, from -63 on */
+   uint16_t Tile;          /* like in a tile map: the first tile, palette, flips */
+   uint8_t  Y;             /* its first line. Line 0 comes after line 255. */
+   uint8_t  Width;
+   uint8_t  Height;
+   uint8_t  Depth;
+} OBJShape;
 
 typedef struct
 {
@@ -102,17 +115,27 @@ typedef struct
    ClipData*   pCurrentClip;
    uint32_t    Mode7Mask;
    uint32_t    Mode7PriorityMask;
-   uint8_t     OBJWidths[128];
-   uint8_t     OBJVisibleTiles[128];
-
-   /* The sprites on every line, from the one in front to the one behind all
-    * others: the first one is OBJFirst, or if OBJFirstByLine another one on
-    * every line, and they go on by their numbers from there. */
+   /* The sprites that are on the picture, by their numbers, and those numbers in
+    * the order from front to back. That is from OBJFirst on, and after 127 comes
+    * 0. OBJGroups has a bit for every one that is in a group of eight lines: from
+    * the highest one of the first word on, in the same order. */
+   OBJShape    OBJShapes [128];
+   uint8_t     OBJVisibleTiles [128];
+   uint8_t     OBJList [128];
+   uint32_t    OBJCount;
+   uint32_t    OBJGroups [32][4];
    uint8_t     OBJFirst;
+
+   /* How many lines there are from each one on which have no more sprites and
+    * tiles than they can have. Those that have too many, or all if the first
+    * sprite is another one on every line (OBJFirstByLine), are in OBJLines, once
+    * OBJLinesReady is set. */
    bool        OBJFirstByLine;
+   bool        OBJLinesReady;
+   uint8_t     OBJGoodLines [SNES_HEIGHT_EXTENDED];
    struct
    {
-      uint8_t   RTOFlags;
+      uint8_t   RTOFlags;  /* on all lines down to this one, from the first that has too many on */
       int16_t   Tiles;     /* below 0: that many are too many, and not drawn */
       OBJOnLine OBJ[33];   /* 32 at most, and then one with Sprite = -1 */
    } OBJLines [SNES_HEIGHT_EXTENDED];
@@ -272,6 +295,23 @@ typedef struct
    uint32_t        Mask [2];
 } TileSpan;
 
+/* A tile of a sprite, on some lines of the picture */
+typedef struct
+{
+   const uint8_t*  Lines;        /* the first one to draw, in the tile cache */
+   const uint16_t* Colours;      /* its palette, for the first line */
+   int32_t         Offset;       /* where it goes in the picture, in pixels */
+   uint32_t        Bits;         /* how many lines, H_FLIP and V_FLIP, from bit
+                                  * 16 on its depth, and OBJ_TILE_CLIP */
+} OBJTile;
+
+/* Only the pixels from Start up to Stop - 1 of the 8 are drawn */
+#define OBJ_TILE_CLIP(Start, Stop) ((uint32_t) (Start) << 28 | (uint32_t) (Stop) << 24)
+
+/* So many can be drawn together. There has to be room for two more after them. */
+#define OBJ_TILES_LIST 96
+
+typedef void (*OBJTileRenderer)(OBJTile* Tiles, OBJTile* End);
 typedef void (*TileRowRenderer)(const TileSpan* Spans, uint32_t SpanCount, int32_t Offset, uint32_t StartLine, uint32_t LineCount, const uint8_t* Depths);
 
 /* The faster tile renderers (tilerow.h) are for little-endian CPUs and RGB565.
