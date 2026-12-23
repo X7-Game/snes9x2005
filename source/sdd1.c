@@ -4,6 +4,7 @@
 #include "memmap.h"
 #include "sdd1.h"
 #include "display.h"
+#include "cpuloop.h"
 
 void S9xSetSDD1MemoryMap(uint32_t bank, uint32_t value)
 {
@@ -19,6 +20,7 @@ void S9xSetSDD1MemoryMap(uint32_t bank, uint32_t value)
       for (i = c; i < c + 16; i++)
          Memory.Map [i + bank] = block;
    }
+   S9xCPUMapChanged(bank, 0x100);
 }
 
 void S9xResetSDD1()

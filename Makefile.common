@@ -12,6 +12,7 @@ SOURCES_C := \
 	$(CORE_DIR)/clip.c \
 	$(CORE_DIR)/cpu.c \
 	$(CORE_DIR)/cpuexec.c \
+	$(CORE_DIR)/cpuloop.c \
 	$(CORE_DIR)/cpuops.c \
 	$(CORE_DIR)/data.c\
 	$(CORE_DIR)/dma.c \

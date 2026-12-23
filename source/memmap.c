@@ -14,6 +14,7 @@
 #include "snes9x.h"
 #include "memmap.h"
 #include "cpuexec.h"
+#include "cpuloop.h"
 #include "ppu.h"
 #include "display.h"
 #include "cheats.h"
@@ -1444,6 +1445,7 @@ void FixROMSpeed(void)
    for (c = 0x800; c < 0x1000; c++)
       if (c & 0x8 || c & 0x400)
          Memory.MemorySpeed [c] = (uint8_t) CPU.FastROMSpeed;
+   S9xCPUMapChanged(0x800, 0x800);
 }
 
 void ResetSpeedMap(void)

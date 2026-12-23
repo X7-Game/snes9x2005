@@ -5,6 +5,7 @@
 #include "ppu.h"
 #include "dsp1.h"
 #include "cpuexec.h"
+#include "cpuloop.h"
 #include "apu.h"
 #include "dma.h"
 #include "fxemu.h"
@@ -59,6 +60,7 @@ void S9xResetCPU()
    CPU.SRAMModified = false;
    CPU.NMICycleCount = 0;
    CPU.IRQCycleCount = 0;
+   S9xCPUMapChanged(0, MEMMAP_NUM_BLOCKS);
    S9xSetPCBase(ICPU.Registers.PC);
 
    ICPU.S9xOpcodes = S9xOpcodesE1;

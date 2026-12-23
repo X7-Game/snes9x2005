@@ -11,6 +11,7 @@
 #include "fxemu.h"
 #include "sa1.h"
 #include "spc7110.h"
+#include "cpuloop.h"
 
 void S9xMainLoop_SA1_SFX(void);
 void S9xMainLoop_SA1_NoSFX(void);
@@ -28,6 +29,14 @@ void S9xMainLoop_NoSA1_NoSFX(void);
  */
 void S9xMainLoop()
 {
+#ifdef CPU_LOOP
+   /* cpuloop.c is made for the real clock */
+   if (!Settings.SA1 && !overclock_cycles && Memory.MemorySpeed[0] == SLOW_ONE_CYCLE)
+   {
+      S9xCPULoop();
+      return;
+   }
+#endif
    if (Settings.SA1)
    {
       if (Settings.SuperFX)

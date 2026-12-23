@@ -3,6 +3,7 @@
 #include "snes9x.h"
 #include "ppu.h"
 #include "cpuexec.h"
+#include "cpuloop.h"
 
 #include "sa1.h"
 
@@ -261,6 +262,7 @@ void S9xSetSA1MemMap(uint32_t which1, uint8_t map)
       for (i = c; i < c + 16; i++)
          Memory.Map [start + i] = SA1.Map [start + i] = block;
    }
+   S9xCPUMapChanged(start, 0x100);
 
    for (c = 0; c < 0x200; c += 16)
    {
@@ -271,6 +273,7 @@ void S9xSetSA1MemMap(uint32_t which1, uint8_t map)
       for (i = c + 8; i < c + 16; i++)
          Memory.Map [start2 + i] = SA1.Map [start2 + i] = block;
    }
+   S9xCPUMapChanged(start2, 0x200);
 }
 
 uint8_t S9xGetSA1(uint32_t address)
