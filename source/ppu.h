@@ -38,6 +38,7 @@ typedef struct
    uint8_t  HDMA;
    bool     OBJChanged;
    bool     RenderThisFrame;
+   bool     Started; /* S9xStartScreenRefresh() was for a picture that is drawn */
    bool     DirectColourMapsNeedRebuild;
    uint32_t FrameCount;
    uint8_t* TileCache  [3];

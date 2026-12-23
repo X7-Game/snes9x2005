@@ -1759,6 +1759,7 @@ static void CommonPPUReset()
    IPPU.HDMA = 0;
    IPPU.OBJChanged = true;
    IPPU.RenderThisFrame = true;
+   IPPU.Started = false;
    IPPU.DirectColourMapsNeedRebuild = true;
    IPPU.FrameCount = 0;
    memset(IPPU.TileCached [TILE_2BIT], 0, MAX_2BIT_TILES);

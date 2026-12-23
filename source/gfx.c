@@ -459,56 +459,62 @@ static uint32_t SetLineColours(uint32_t Line)
    return ColourChange [ColoursDone].Line;
 }
 
-void S9xStartScreenRefresh(void)
+static void StartPicture(void)
 {
-   if (IPPU.RenderThisFrame)
+   IPPU.PreviousLine = IPPU.CurrentLine = IPPU.KeptLine = 0;
+   /* There can be some from a picture that was begun and then left out */
+   ColourChanges = ColoursDone = LastPalette = 0;
+
+   if (PPU.BGMode == 5 || PPU.BGMode == 6)
+      IPPU.Interlace = (Memory.FillRAM[0x2133] & 1);
+   if (PPU.BGMode == 5 || PPU.BGMode == 6 || IPPU.Interlace)
    {
-      IPPU.PreviousLine = IPPU.CurrentLine = IPPU.KeptLine = 0;
+      IPPU.RenderedScreenWidth = 512;
+      IPPU.DoubleWidthPixels = true;
+      IPPU.HalfWidthPixels = false;
 
-      if (PPU.BGMode == 5 || PPU.BGMode == 6)
-         IPPU.Interlace = (Memory.FillRAM[0x2133] & 1);
-      if (PPU.BGMode == 5 || PPU.BGMode == 6 || IPPU.Interlace)
+      if (IPPU.Interlace)
       {
-         IPPU.RenderedScreenWidth = 512;
-         IPPU.DoubleWidthPixels = true;
-         IPPU.HalfWidthPixels = false;
-
-         if (IPPU.Interlace)
-         {
-            IPPU.RenderedScreenHeight = PPU.ScreenHeight << 1;
-            IPPU.DoubleHeightPixels = true;
-            GFX.Pitch2 = GFX.RealPitch;
-            GFX.Pitch = GFX.RealPitch * 2;
-            GFX.PPL = GFX.PPLx2 = GFX.RealPitch;
-         }
-         else
-         {
-            IPPU.RenderedScreenHeight = PPU.ScreenHeight;
-            GFX.Pitch2 = GFX.Pitch = GFX.RealPitch;
-            IPPU.DoubleHeightPixels = false;
-            GFX.PPL = GFX.Pitch >> 1;
-            GFX.PPLx2 = GFX.PPL << 1;
-         }
+         IPPU.RenderedScreenHeight = PPU.ScreenHeight << 1;
+         IPPU.DoubleHeightPixels = true;
+         GFX.Pitch2 = GFX.RealPitch;
+         GFX.Pitch = GFX.RealPitch * 2;
+         GFX.PPL = GFX.PPLx2 = GFX.RealPitch;
       }
       else
       {
-         IPPU.RenderedScreenWidth = 256;
          IPPU.RenderedScreenHeight = PPU.ScreenHeight;
-         IPPU.DoubleWidthPixels = false;
-         IPPU.HalfWidthPixels = false;
+         GFX.Pitch2 = GFX.Pitch = GFX.RealPitch;
          IPPU.DoubleHeightPixels = false;
-         {
-            GFX.Pitch2 = GFX.Pitch = GFX.RealPitch;
-            GFX.PPL = GFX.PPLx2 >> 1;
-            GFX.ZPitch = GFX.RealPitch;
-            GFX.ZPitch >>= 1;
-         }
+         GFX.PPL = GFX.Pitch >> 1;
+         GFX.PPLx2 = GFX.PPL << 1;
       }
-
-      PPU.RecomputeClipWindows = true;
-      GFX.DepthDelta = GFX.SubZBuffer - GFX.ZBuffer;
-      GFX.Delta = (GFX.SubScreen - GFX.Screen) >> 1;
    }
+   else
+   {
+      IPPU.RenderedScreenWidth = 256;
+      IPPU.RenderedScreenHeight = PPU.ScreenHeight;
+      IPPU.DoubleWidthPixels = false;
+      IPPU.HalfWidthPixels = false;
+      IPPU.DoubleHeightPixels = false;
+      {
+         GFX.Pitch2 = GFX.Pitch = GFX.RealPitch;
+         GFX.PPL = GFX.PPLx2 >> 1;
+         GFX.ZPitch = GFX.RealPitch;
+         GFX.ZPitch >>= 1;
+      }
+   }
+
+   PPU.RecomputeClipWindows = true;
+   GFX.DepthDelta = GFX.SubZBuffer - GFX.ZBuffer;
+   GFX.Delta = (GFX.SubScreen - GFX.Screen) >> 1;
+}
+
+void S9xStartScreenRefresh(void)
+{
+   IPPU.Started = IPPU.RenderThisFrame;
+   if (IPPU.RenderThisFrame)
+      StartPicture();
 
    if (++IPPU.FrameCount == (uint32_t)Memory.ROMFramesPerSecond)
       IPPU.FrameCount = 0;
@@ -566,6 +572,21 @@ void RenderLine(uint8_t C)
          S9xSetupOBJ();
       PPU.RangeTimeOver |= OBJ_RTO_FLAGS(C);
    }
+}
+
+/* A DMA can go on into the next picture, and all of that is still in the same
+ * retro_run(). If that one leaves out its picture, but the next one doesn't:
+ * start the picture now. Its first lines get what is there now. */
+void S9xStartScreenRefreshLate(void)
+{
+   int32_t Line;
+
+   if (!IPPU.RenderThisFrame || IPPU.Started || CPU.V_Counter < FIRST_VISIBLE_LINE || CPU.V_Counter >= PPU.ScreenHeight + FIRST_VISIBLE_LINE)
+      return;
+   IPPU.Started = true;
+   StartPicture();
+   for (Line = 0; Line <= CPU.V_Counter - FIRST_VISIBLE_LINE; Line++)
+      RenderLine(Line);
 }
 
 void S9xEndScreenRefresh(void)

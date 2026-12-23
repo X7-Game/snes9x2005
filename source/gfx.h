@@ -10,6 +10,7 @@
 #include <retro_inline.h>
 
 void S9xStartScreenRefresh(void);
+void S9xStartScreenRefreshLate(void);
 void S9xDrawScanLine(uint8_t Line);
 void S9xEndScreenRefresh(void);
 void S9xSetupOBJ(void);

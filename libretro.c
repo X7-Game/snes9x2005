@@ -731,6 +731,7 @@ void retro_run(void)
    }
 
    poll_cb();
+   S9xStartScreenRefreshLate();
 
    RETRO_PERFORMANCE_INIT(S9xMainLoop_func);
    RETRO_PERFORMANCE_START(S9xMainLoop_func);
