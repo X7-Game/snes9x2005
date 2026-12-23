@@ -106,15 +106,12 @@ void S9xSA1BlocksChanged(uint32_t first, uint32_t count)
 STATE_FUNCTIONS(SA1, SA1, 0, 0)
 
 /* See cpuloop.h */
-void S9xSA1Wake()
+void S9xSA1WakeUp()
 {
    const SIdle* idle = S9xSA1Asleep;
 
-   if (idle)
-   {
-      wake_up(&loop.idles, idle, (loop.phase + loop.steps) % idle->count, loop.steps);
-      S9xSA1Asleep = NULL;
-   }
+   wake_up(&loop.idles, idle, (loop.phase + loop.steps) % idle->count, loop.steps);
+   S9xSA1Asleep = NULL;
 }
 
 /* The main CPU sleeps in this loop, or not anymore if it's NULL */
@@ -139,6 +136,54 @@ static bool turn_ends(SLoop* F)
 
    F->masked = pending && SA1.IRQActive && SA1CheckFlag(IRQ) && !SA1.WaitingForInterrupt;
    return (pending && !F->masked) || noticed(F);
+}
+
+/* Can load() and store() do this access? Not if there's nothing: only the old
+ * functions know what is on the bus then. And a write to $2200 may reset the
+ * SA-1. */
+static INLINE bool can_access(uint32_t address)
+{
+   const uint8_t* pointer = SA1.Map[address >> 12];
+
+   if (pointer == (uint8_t*) MAP_PPU)
+      return (address & 0xffff) - 0x2201 < 0x1fd;
+   return pointer == (uint8_t*) MAP_BWRAM_BITMAP || pointer == (uint8_t*) MAP_BWRAM_BITMAP2 ||
+          pointer >= (uint8_t*) MAP_LAST;
+}
+
+/* What an instruction reads or writes if it isn't plain memory, for run_cpu(),
+ * which does the rest of the instruction */
+static uint32_t __attribute__((noinline)) load(uint32_t address, bool wide)
+{
+   uint32_t offset = address & 0xffff;
+   uint32_t value;
+
+   if (SA1.Map[address >> 12] != (uint8_t*) MAP_PPU)
+      return wide ? S9xSA1GetWord(address) : S9xSA1GetByte(address);
+   value = S9xGetSA1(offset);
+   if (wide)
+      value |= S9xGetSA1(offset + 1) << 8;
+   return value;
+}
+
+/* Returns true if there may be something to look at after this turn */
+static bool __attribute__((noinline)) store(SLoop* F, uint32_t address, uint32_t value, bool wide)
+{
+   uint32_t offset = address & 0xffff;
+
+   if (SA1.WriteMap[address >> 12] == (uint8_t*) MAP_PPU)
+   {
+      S9xSetSA1(value, offset);
+      if (wide)
+         S9xSetSA1(value >> 8, offset + 1);
+      if (offset - 0x2250 < 4)
+         return false; /* the operands of a multiplication */
+   }
+   else if (wide)
+      S9xSA1SetWord(value, address);
+   else
+      S9xSA1SetByte(value, address);
+   return turn_ends(F);
 }
 
 /* A byte is about to be read, or written if "value" is not negative */
@@ -229,9 +274,10 @@ static int32_t record_idle(SLoop* F, int32_t rem, bool* good)
    if (unlikely((uintptr_t) (pointer) - watch < watched)) \
       rem -= CUT;
 
-/* Have the old function do this instruction, of which "len" bytes are behind
- * pc. There's no plain memory at ea. */
+/* There's no plain memory at ea: "len" bytes of the instruction are behind pc.
+ * LEAVEA is for what isn't the instruction's only access. */
 #define LEAVE(len)    { pc -= (len); goto slow; }
+#define LEAVEA(len)   { pc -= (len); goto slow_anywhere; }
 
 #define READING(address) \
    const uint8_t* p_ = F->map[(address) >> 12].read;
@@ -247,7 +293,7 @@ static int32_t record_idle(SLoop* F, int32_t rem, bool* good)
          LEAVE(len) \
       value = p_[ea]; \
    }
-#define RD16(value, len) \
+#define READ16(value, len, LEAVE) \
    { \
       READING(ea) \
       if (unlikely(!p_ || LAST(ea, 1))) \
@@ -255,11 +301,13 @@ static int32_t record_idle(SLoop* F, int32_t rem, bool* good)
       p_ += ea; \
       value = p_[0] | (p_[1] << 8); \
    }
+#define RD16(value, len)   READ16(value, len, LEAVE)
+#define PTR16(value, len)  READ16(value, len, LEAVEA)
 #define PTR24(value, len) \
    { \
       READING(ea) \
       if (unlikely(!p_ || LAST(ea, 2))) \
-         LEAVE(len) \
+         LEAVEA(len) \
       p_ += ea; \
       value = p_[0] | (p_[1] << 8) | (p_[2] << 16); \
    }
@@ -327,7 +375,6 @@ static int32_t record_idle(SLoop* F, int32_t rem, bool* good)
 #define RMZ16(value, len)  RM16(value, len)
 #define WMZ8(value, len)   WM8(value)
 #define WMZ16(value, len)  WM16(value)
-#define PTR16(value, len)  RD16(value, len)
 
 /* And so can the stack */
 #define PUSH(bytes, len) \
@@ -408,6 +455,8 @@ static int32_t record_idle(SLoop* F, int32_t rem, bool* good)
 static int32_t __attribute__((noinline, noclone)) run_cpu(SLoop* const F, int32_t rem)
 {
    static void* const tabs[5][256] = TABLES;
+   static void* const finish8[16] = { FINISH8 };
+   static void* const finish16[16] = { FINISH16 };
    const uint8_t* pc;
    const uint8_t* start;
    void* const*   tab;
@@ -420,28 +469,46 @@ static int32_t __attribute__((noinline, noclone)) run_cpu(SLoop* const F, int32_
    LOAD_CPU
    NEXT(pc)
 
+/* For the instructions that load() or store() do the access for */
+#define SLOW_START \
+   if (open_window(F, ea)) \
+      AGAIN \
+   if (unlikely(!can_access(ea))) \
+      goto old;
+#define AGAIN \
+   { \
+      rem++; \
+      DISPATCH \
+   }
+#define SLOW_PATH
+#define SLOW_LOAD(value, wide) \
+   value = load(ea, wide);
+#define SLOW_STORE(value, wide) \
+   if (store(F, ea, value, wide)) \
+      LAST_TURN
+/* After this turn there's something to look at */
+#define LAST_TURN \
+   { \
+      left += rem / 3 * 3; \
+      rem %= 3; \
+   }
+
 #include "cpuloop_ops.h"
 
 slow_op:
    pc--;
    goto old;
 
-slow:
+slow_anywhere:
    if (open_window(F, ea))
-   {
-      rem++;
-      DISPATCH
-   }
+      AGAIN
 
 old: /* the old function does the instruction from its start */
    SAVE_CPU
    S9xSA1FixCycles();
    (*SA1.S9xOpcodes[*SA1.PC++].S9xOpcode)();
    if (turn_ends(F))
-   {
-      left += rem / 3 * 3;
-      rem %= 3;
-   }
+      LAST_TURN
    if (!SA1.Executing || SA1.WaitingForInterrupt)
       return left; /* the rest of this turn does nothing */
    LOAD_CPU
@@ -458,8 +525,8 @@ stop:
    if (rem < -CUT / 2)
    {
       rem += CUT;
-      left += rem / 3 * 3;
-      rem %= 3;
+      if (F->masked || S9xCPULoopEnds(F->watching))
+         LAST_TURN
       if (rem > 0)
          DISPATCH
    }

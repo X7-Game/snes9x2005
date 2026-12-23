@@ -18,11 +18,12 @@
  * BUS() has what will be read from an address where there is nothing: that's
  * the last byte which was on the data bus, as far as the old functions know.
  *
- * An access to something that is not plain memory leaves for "slow", where the
- * old function does the whole instruction from its start. So nothing that it
- * depends on may have changed by then: registers and memory change after the
- * last access that can leave. That's why the reads and writes are told how
- * many bytes of the instruction are behind pc.
+ * An access to something that is not plain memory leaves for "slow", at the end
+ * of this file. If the instruction does more than one access, the old function
+ * does it from its start. So nothing that it depends on may have changed by
+ * then: registers and memory change after the last access that can leave.
+ * That's why the reads and writes are told how many bytes of the instruction
+ * are behind pc.
  */
 
 /* An instruction for any M and X, one for each M, and one for each X. The
@@ -451,3 +452,44 @@
    x0_54: { uint32_t v, t; MOVE(1, 0xffff) } NEXT(start)
    x1_44: { uint32_t v, t; MOVE(-1, 0xff) } NEXT(start)
    x0_44: { uint32_t v, t; MOVE(-1, 0xffff) } NEXT(start)
+
+slow: /* SLOW_LOAD or SLOW_STORE does the access, if that's all there is to do */
+   SLOW_START
+   {
+      uint32_t way = ways[*pc];
+      uint32_t v;
+      bool     wide;
+
+      if (way)
+      {
+         wide = !(F->pl & (way >= WAY_LDX ? IndexFlag : MemoryFlag));
+         start = pc;
+         pc += length[*pc];
+         SLOW_PATH
+         if (way & WAY_STORE)
+         {
+            v = way == WAY_STA ? a : way == WAY_STX ? x : way == WAY_STY ? y : 0;
+            SLOW_STORE(v, wide)
+            NEXT(start)
+         }
+         SLOW_LOAD(v, wide)
+         goto *(wide ? finish16 : finish8)[way & 15];
+      }
+      goto old;
+
+#define FINISH(name, body8, body16) \
+      f8_##name: { body8 } NEXT(start) \
+      f16_##name: { body16 } NEXT(start)
+      FINISH(ORA, ORA8, ORA16)
+      FINISH(AND, AND8, AND16)
+      FINISH(EOR, EOR8, EOR16)
+      FINISH(ADC, ADC8, ADC16)
+      FINISH(LDA, LDA8, LDA16)
+      FINISH(CMP, CMP8, CMP16)
+      FINISH(SBC, SBC8, SBC16)
+      FINISH(BIT, BIT8, BIT16)
+      FINISH(LDX, x = v; NZ8(v), x = v; NZ16(v))
+      FINISH(LDY, y = v; NZ8(v), y = v; NZ16(v))
+      FINISH(CPX, COMPARE8(x), COMPARE16(x))
+      FINISH(CPY, COMPARE8(y), COMPARE16(y))
+   }

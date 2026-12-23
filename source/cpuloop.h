@@ -22,7 +22,14 @@ void S9xSA1WindowChanged(void);
 
 /* To be called before anything but the SA-1 itself changes its registers or
  * the memory that both CPUs can see: the SA-1 may be asleep in a wait loop */
-void S9xSA1Wake(void);
+struct SIdle;
+extern const struct SIdle* S9xSA1Asleep; /* the loop, or NULL */
+void S9xSA1WakeUp(void);
+static INLINE void S9xSA1Wake(void)
+{
+   if (S9xSA1Asleep)
+      S9xSA1WakeUp();
+}
 
 /* dma.c: will HDMA read memory on this line that the SA-1 can write to, or
  * write to the SA-1's registers? */

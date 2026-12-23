@@ -107,7 +107,7 @@ typedef struct
 #define NO_NAP 0xffff  /* in "all": there are never so many */
 
 /* At each event, only the first 64 to 96 bytes are needed, and the pace */
-typedef struct
+typedef struct SIdle
 {
    uint8_t   count;
    uint8_t   polls;
@@ -293,7 +293,6 @@ static INLINE bool in_shared_memory(const uint8_t* pointer)
 }
 
 /* sa1loop.c. A turn of the SA-1 is up to three instructions. */
-extern const SIdle* S9xSA1Asleep; /* the wait loop that it's in, or NULL */
 int32_t S9xSA1Turns(int32_t turns);
 void S9xSA1Watch(const SIdle* idle);
 void S9xSA1BlocksChanged(uint32_t first, uint32_t count);

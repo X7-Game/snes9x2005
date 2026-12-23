@@ -59,6 +59,43 @@ static const uint8_t length[256] =
    2, 2, 2, 2, 2, 2, 2, 2, 1, 2, 1, 1, 3, 3, 3, 4, 2, 2, 2, 2, 3, 2, 2, 2, 1, 3, 1, 1, 3, 3, 3, 4
 };
 
+/* What the instructions do that access memory once: those with a WAY_STORE
+ * write, and from WAY_LDX on it depends on the X flag how much */
+enum
+{
+   WAY_ORA = 1, WAY_AND, WAY_EOR, WAY_ADC, WAY_LDA, WAY_CMP, WAY_SBC, WAY_BIT,
+   WAY_STORE = 16, WAY_STA = WAY_STORE, WAY_STZ,
+   WAY_LDX = 32 + 9, WAY_LDY, WAY_CPX, WAY_CPY,
+   WAY_STX = 32 + WAY_STORE, WAY_STY
+};
+/* The modes 01, 03, 05, 07, 0D, 0F, 11, 12, 13, 15, 17, 19, 1D and 1F */
+#define WAYS(op, way) \
+   [op + 0x01] = way, [op + 0x03] = way, [op + 0x05] = way, [op + 0x07] = way, [op + 0x0d] = way, \
+   [op + 0x0f] = way, [op + 0x11] = way, [op + 0x12] = way, [op + 0x13] = way, [op + 0x15] = way, \
+   [op + 0x17] = way, [op + 0x19] = way, [op + 0x1d] = way, [op + 0x1f] = way
+static const uint8_t ways[256] =
+{
+   WAYS(0x00, WAY_ORA), WAYS(0x20, WAY_AND), WAYS(0x40, WAY_EOR), WAYS(0x60, WAY_ADC),
+   WAYS(0xa0, WAY_LDA), WAYS(0xc0, WAY_CMP), WAYS(0xe0, WAY_SBC),
+   /* STA: but $81 takes a clock or more after the access */
+   [0x83] = WAY_STA, [0x85] = WAY_STA, [0x87] = WAY_STA, [0x8d] = WAY_STA, [0x8f] = WAY_STA,
+   [0x91] = WAY_STA, [0x92] = WAY_STA, [0x93] = WAY_STA, [0x95] = WAY_STA, [0x97] = WAY_STA,
+   [0x99] = WAY_STA, [0x9d] = WAY_STA, [0x9f] = WAY_STA,
+   [0x64] = WAY_STZ, [0x74] = WAY_STZ, [0x9c] = WAY_STZ, [0x9e] = WAY_STZ,
+   [0x24] = WAY_BIT, [0x2c] = WAY_BIT, [0x34] = WAY_BIT, [0x3c] = WAY_BIT,
+   [0xa6] = WAY_LDX, [0xb6] = WAY_LDX, [0xae] = WAY_LDX, [0xbe] = WAY_LDX,
+   [0xa4] = WAY_LDY, [0xb4] = WAY_LDY, [0xac] = WAY_LDY, [0xbc] = WAY_LDY,
+   [0xe4] = WAY_CPX, [0xec] = WAY_CPX, [0xc4] = WAY_CPY, [0xcc] = WAY_CPY,
+   [0x86] = WAY_STX, [0x96] = WAY_STX, [0x8e] = WAY_STX,
+   [0x84] = WAY_STY, [0x94] = WAY_STY, [0x8c] = WAY_STY
+};
+
+#define F8(name)   [WAY_##name & 15] = &&f8_##name,
+#define F16(name)  [WAY_##name & 15] = &&f16_##name,
+#define LOADS(X)   X(ORA) X(AND) X(EOR) X(ADC) X(LDA) X(CMP) X(SBC) X(BIT) X(LDX) X(LDY) X(CPX) X(CPY)
+#define FINISH8    LOADS(F8)
+#define FINISH16   LOADS(F16)
+
 /* Between the local variables and the old code's structures: REGS has
  * the registers and flags, and PTRS the pointers */
 #define SAVE_REGISTERS(REGS, PTRS) \

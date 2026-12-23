@@ -376,6 +376,20 @@ static uint32_t __attribute__((noinline)) load(SLoop* F, uint32_t address, bool 
    uint32_t      offset = address & 0xffff;
    uint32_t      value;
 
+   if (block->kind == REGISTERS && F->has_sa1 && offset - 0x2200 < 0x1ff)
+   {
+      /* The SA-1's registers */
+      if (!S9xSA1Asleep)
+         run_sa1(F, F->log_end - 1);
+      CPU.Cycles += block->speed << wide;
+      value = S9xGetSA1(offset);
+      if (wide)
+         value |= S9xGetSA1(offset + 1) << 8;
+      if (S9xSA1Disturbs())
+         set_limit(F);
+      return value;
+   }
+
    if (block->kind == REGISTERS && offset < 0x21ff)
    {
       /* None of these change when the loop has to stop */
@@ -458,6 +472,19 @@ static void __attribute__((noinline)) store(SLoop* F, uint32_t address, uint32_t
       S9xSetPPU(value, offset);
       if (wide)
          S9xSetPPU(value >> 8, offset + 1);
+      return;
+   }
+
+   if (block->kind == REGISTERS && F->has_sa1 && offset - 0x2200 < 0x1fe)
+   {
+      run_sa1(F, F->log_end - 1);
+      S9xSA1Wake();
+      CPU.WaitAddress = NULL;
+      CPU.Cycles += block->speed << wide;
+      S9xSetSA1(value, offset);
+      if (wide)
+         S9xSetSA1(value >> 8, offset + 1);
+      set_limit(F);
       return;
    }
 
@@ -1795,37 +1822,6 @@ static bool quiet(SLoop* F, const uint8_t* pc)
       } \
    }
 
-/* What the instructions do that access memory once: those with a WAY_STORE
- * write, and from WAY_LDX on it depends on the X flag how much */
-enum
-{
-   WAY_ORA = 1, WAY_AND, WAY_EOR, WAY_ADC, WAY_LDA, WAY_CMP, WAY_SBC, WAY_BIT,
-   WAY_STORE = 16, WAY_STA = WAY_STORE, WAY_STZ,
-   WAY_LDX = 32 + 9, WAY_LDY, WAY_CPX, WAY_CPY,
-   WAY_STX = 32 + WAY_STORE, WAY_STY
-};
-/* The modes 01, 03, 05, 07, 0D, 0F, 11, 12, 13, 15, 17, 19, 1D and 1F */
-#define WAYS(op, way) \
-   [op + 0x01] = way, [op + 0x03] = way, [op + 0x05] = way, [op + 0x07] = way, [op + 0x0d] = way, \
-   [op + 0x0f] = way, [op + 0x11] = way, [op + 0x12] = way, [op + 0x13] = way, [op + 0x15] = way, \
-   [op + 0x17] = way, [op + 0x19] = way, [op + 0x1d] = way, [op + 0x1f] = way
-static const uint8_t ways[256] =
-{
-   WAYS(0x00, WAY_ORA), WAYS(0x20, WAY_AND), WAYS(0x40, WAY_EOR), WAYS(0x60, WAY_ADC),
-   WAYS(0xa0, WAY_LDA), WAYS(0xc0, WAY_CMP), WAYS(0xe0, WAY_SBC),
-   /* STA: but $81 takes a clock or more after the access */
-   [0x83] = WAY_STA, [0x85] = WAY_STA, [0x87] = WAY_STA, [0x8d] = WAY_STA, [0x8f] = WAY_STA,
-   [0x91] = WAY_STA, [0x92] = WAY_STA, [0x93] = WAY_STA, [0x95] = WAY_STA, [0x97] = WAY_STA,
-   [0x99] = WAY_STA, [0x9d] = WAY_STA, [0x9f] = WAY_STA,
-   [0x64] = WAY_STZ, [0x74] = WAY_STZ, [0x9c] = WAY_STZ, [0x9e] = WAY_STZ,
-   [0x24] = WAY_BIT, [0x2c] = WAY_BIT, [0x34] = WAY_BIT, [0x3c] = WAY_BIT,
-   [0xa6] = WAY_LDX, [0xb6] = WAY_LDX, [0xae] = WAY_LDX, [0xbe] = WAY_LDX,
-   [0xa4] = WAY_LDY, [0xb4] = WAY_LDY, [0xac] = WAY_LDY, [0xbc] = WAY_LDY,
-   [0xe4] = WAY_CPX, [0xec] = WAY_CPX, [0xc4] = WAY_CPY, [0xcc] = WAY_CPY,
-   [0x86] = WAY_STX, [0x96] = WAY_STX, [0x8e] = WAY_STX,
-   [0x84] = WAY_STY, [0x94] = WAY_STY, [0x8c] = WAY_STY
-};
-
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wpedantic"
 
@@ -1834,11 +1830,8 @@ static const uint8_t ways[256] =
 static void __attribute__((noinline, noclone)) run_cpu(SLoop* const F, uint8_t* const ram)
 {
    static void* const tabs[5][256] = TABLES;
-#define F8(name)   [WAY_##name & 15] = &&f8_##name,
-#define F16(name)  [WAY_##name & 15] = &&f16_##name,
-#define LOADS(X)   X(ORA) X(AND) X(EOR) X(ADC) X(LDA) X(CMP) X(SBC) X(BIT) X(LDX) X(LDY) X(CPX) X(CPY)
-   static void* const finish8[16] = { LOADS(F8) };
-   static void* const finish16[16] = { LOADS(F16) };
+   static void* const finish8[16] = { FINISH8 };
+   static void* const finish16[16] = { FINISH16 };
    const uint8_t* pc;
    const uint8_t* start;
    void* const*   tab;
@@ -1852,51 +1845,24 @@ static void __attribute__((noinline, noclone)) run_cpu(SLoop* const F, uint8_t* 
    LOAD_CPU
    DISPATCH
 
-#include "cpuloop_ops.h"
-
-slow: /* load() or store() does the access, if that's all there is left to do */
-   {
-      uint32_t way = ways[*pc];
-      uint32_t v;
-      bool     wide;
-
-      if (way)
-      {
-         wide = !(F->pl & (way >= WAY_LDX ? IndexFlag : MemoryFlag));
-         start = pc;
-         pc += length[*pc];
-         SAVE_CLOCK
-         CPU.PCAtOpcodeStart = (uint8_t*) start;
-         ICPU.Registers.PL = F->pl; /* for set_limit() */
-         if (way & WAY_STORE)
-         {
-            v = way == WAY_STA ? a : way == WAY_STX ? x : way == WAY_STY ? y : 0;
-            store(F, ea, v, wide);
-            LOAD_CLOCK
-            NEXT(start)
-         }
-         v = load(F, ea, wide);
-         LOAD_CLOCK
-         goto *(wide ? finish16 : finish8)[way & 15];
-      }
-      goto old;
-
-#define FINISH(name, body8, body16) \
-      f8_##name: { body8 } NEXT(start) \
-      f16_##name: { body16 } NEXT(start)
-      FINISH(ORA, ORA8, ORA16)
-      FINISH(AND, AND8, AND16)
-      FINISH(EOR, EOR8, EOR16)
-      FINISH(ADC, ADC8, ADC16)
-      FINISH(LDA, LDA8, LDA16)
-      FINISH(CMP, CMP8, CMP16)
-      FINISH(SBC, SBC8, SBC16)
-      FINISH(BIT, BIT8, BIT16)
-      FINISH(LDX, x = v; NZ8(v), x = v; NZ16(v))
-      FINISH(LDY, y = v; NZ8(v), y = v; NZ16(v))
-      FINISH(CPX, COMPARE8(x), COMPARE16(x))
-      FINISH(CPY, COMPARE8(y), COMPARE16(y))
+/* For the instructions that load() or store() do the access for */
+#define SLOW_START
+#define SLOW_PATH \
+   SAVE_CLOCK \
+   CPU.PCAtOpcodeStart = (uint8_t*) start; \
+   ICPU.Registers.PL = F->pl; /* for set_limit() */
+#define SLOW_LOAD(value, wide) \
+   { \
+      value = load(F, ea, wide); \
+      LOAD_CLOCK \
    }
+#define SLOW_STORE(value, wide) \
+   { \
+      store(F, ea, value, wide); \
+      LOAD_CLOCK \
+   }
+
+#include "cpuloop_ops.h"
 
 slow_op:
    pc--;
