@@ -726,6 +726,7 @@ uint8_t S9xGetPPU(uint16_t Address)
          S9xLatchCounters(0);
          return OpenBus;
       case 0x2138: /* Read OAM (sprite) control data */
+         FLUSH_KEPT_LINES();   /* The first sprite can change */
          if (PPU.OAMAddr & 0x100)
          {
             if (!(PPU.OAMFlip & 1))

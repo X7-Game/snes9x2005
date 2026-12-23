@@ -673,7 +673,7 @@ static void make_frame(uint32_t number, int only_mode)
       if (chance(each[EV_FLAGS]) && op_count < MAX_OPS)
       {
          ops[op_count].op = OP_READ;
-         ops[op_count].address = 0x213e;
+         ops[op_count].address = chance(70) ? 0x213e : 0x2138;
          ops[op_count++].value = 0;
       }
       if (chance(each[EV_SKY]))
@@ -789,12 +789,14 @@ static void print_frame(void)
    {
       if (ops[i].op == OP_LINE)
          y++;
-      else if (ops[i].address != 0x2104 && ops[i].address != 0x2122)
+      else if (y || (ops[i].address != 0x2104 && ops[i].address != 0x2122))
       {
          if (printed != y)
             printf("\nline %d:", y);
          if (ops[i].op == OP_READ)
             printf(" read %04x", ops[i].address);
+         else if (ops[i].op == OP_DMA)
+            printf(" DMA %d", ops[i].value);
          else
             printf(" %04x=%02x", ops[i].address, ops[i].value);
          printed = y;
