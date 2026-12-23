@@ -21,6 +21,10 @@
  *                    only what a program can see is compared.
  *    --unlimited     run NEW.so without an instruction limit, as games do.
  *                    Only programs that stop by themselves are compared.
+ *    --pieces        run each program in pieces of random length until it
+ *                    stops, as Winter Gold does. In between, only the flags
+ *                    and buffers that something still reads have to be right,
+ *                    so what differs in them is made the same.
  *    --same-layout   REF.so has the same GSU structure as NEW.so (two
  *                    builds of the same source), not the reference's
  *    --all-opcodes   fail unless every entry of the opcode table ran (or,
@@ -28,7 +32,7 @@
  *                    build that counts them, see trace.h.
  *    --find          run the case that fails again to find the first
  *                    instruction after which there is a difference (not
- *                    with --unlimited)
+ *                    with --unlimited or --pieces)
  *    --dump          print the programs of the case that fails
  *    --quiet         print only the summary line
  *
@@ -73,6 +77,7 @@ typedef struct
 #define REG_RAMBR 0x03c
 #define REG_CBR   0x03e
 #define SFR_G     0x20
+#define SFR_FLAGS 0x1e      /* overflow, sign, carry, zero */
 
 /* The memory block each emulation works in. The ROM table of the GSU
  * reaches 2 MB + 64 KB * 2 * ROM_BANKS into the ROM; the screen pointers
@@ -108,7 +113,7 @@ typedef struct
 } Side;
 
 static Side side[2];
-static int compiled, unlimited, find, dump;
+static int compiled, unlimited, pieces, find, dump;
 static uint32_t programs = 40;
 
 /* xorshift64* */
@@ -641,6 +646,17 @@ static void only_visible(GsuSnap* s)
       s->counter = 0;
 }
 
+/* The state after a piece of a run without what may be old because nothing
+ * reads it any more (dead flags, and the like) */
+static void only_live(GsuSnap* s)
+{
+   s->status &= ~(uint32_t) SFR_FLAGS;
+   s->sign = s->zero = s->carry = 0;
+   s->overflow = 0;
+   s->last_ram = 0;
+   s->rom_buffer = 0;
+}
+
 #define SNAP_DIFF(field, fmt) \
    do { \
       if (a->field != b->field) \
@@ -698,6 +714,16 @@ static void print_snap_diff(const GsuSnap* a, const GsuSnap* b)
    }
 }
 
+/* ... all but the flags, see only_live() */
+static int same_memory(void)
+{
+   const uint8_t* a = side[0].block;
+   const uint8_t* b = side[1].block;
+   const size_t at = REG_AT + REG_SFR;
+   return !memcmp(a + CMP_AT, b + CMP_AT, at - CMP_AT) && !((a[at] ^ b[at]) & ~SFR_FLAGS)
+          && !memcmp(a + at + 1, b + at + 1, BLOCK_SIZE - at - 1);
+}
+
 static void print_memory_diff(void)
 {
    const uint8_t* a = side[0].block + CMP_AT;
@@ -739,7 +765,7 @@ static int run_case(uint64_t seed, uint64_t n, int quiet, int last_call, uint32_
     * without a limit has to meet a STOP soon. */
    if (n == 0 || rnd(256) == 0)
    {
-      fill_code(side[0].block + ROM_AT, ROM_SIZE, unlimited ? 100 : 1 + rnd(6));
+      fill_code(side[0].block + ROM_AT, ROM_SIZE, unlimited || pieces ? 100 : 1 + rnd(6));
       memcpy(side[1].block + ROM_AT, side[0].block + ROM_AT, ROM_SIZE);
    }
    else
@@ -747,7 +773,7 @@ static int run_case(uint64_t seed, uint64_t n, int quiet, int last_call, uint32_
       for (i = 0; i < 16; i++)
       {
          uint32_t at = rnd(ROM_SIZE - 0x200);
-         fill_code(side[0].block + ROM_AT + at, 0x200, unlimited ? 100 : rnd(12));
+         fill_code(side[0].block + ROM_AT + at, 0x200, unlimited || pieces ? 100 : rnd(12));
          memcpy(side[1].block + ROM_AT + at, side[0].block + ROM_AT + at, 0x200);
       }
    }
@@ -787,9 +813,15 @@ static int run_case(uint64_t seed, uint64_t n, int quiet, int last_call, uint32_
    {
       GsuSnap snap[2];
       int32_t ret[2];
+      uint32_t longest = 0;
       int bad;
 
       make_step(&step, side[0].block + REG_AT, i == 0);
+      if (pieces)
+      {
+         longest    = 1u << (1 + rnd(11));
+         step.count = 1 + rnd(longest);
+      }
       if (i == last_call)
          step.count = last_count;
       if (unlimited)
@@ -807,6 +839,30 @@ static int run_case(uint64_t seed, uint64_t n, int quiet, int last_call, uint32_
       else
          for (k = 0; k < 2; k++)
             ret[k] = run_step(&side[k], &step, step.count);
+      if (pieces)
+      {
+         uint32_t total = step.count, num = 0;
+         while (side[1].block[REG_AT + REG_SFR] & SFR_G)
+         {
+            uint32_t count = 1 + rnd(longest);
+            for (k = 0; k < 2; k++)
+            {
+               side[k].snap(side[k].gsu, side[k].block, &snap[k]);
+               only_visible(&snap[k]);
+               only_live(&snap[k]);
+            }
+            if (memcmp(&snap[0], &snap[1], sizeof(GsuSnap)) || (num % 64 == 63 && !same_memory()))
+               break;
+            if ((total += count) > 100000 || ++num == 2000)
+            {
+               /* it doesn't stop */
+               memcpy(side[0].block + CMP_AT, side[1].block + CMP_AT, CMP_SIZE);
+               return i;
+            }
+            for (k = 0; k < 2; k++)
+               ret[k] = side[k].emulate(count);
+         }
+      }
       for (k = 0; k < 2; k++)
       {
          side[k].snap(side[k].gsu, side[k].block, &snap[k]);
@@ -950,7 +1006,7 @@ static void load(Side* sd, const char* path)
 int main(int argc, char** argv)
 {
    static const char usage[] =
-      "usage: gsutest NEW.so REF.so [--seed N] [--cases N] [--programs N] [--compiled] [--unlimited]\n"
+      "usage: gsutest NEW.so REF.so [--seed N] [--cases N] [--programs N] [--compiled] [--unlimited] [--pieces]\n"
       "               [--same-layout] [--all-opcodes] [--find] [--dump] [--quiet]\n";
    uint64_t seed = 1, cases = 20000, n, calls = 0;
    int same_layout = 0, all_opcodes = 0, quiet = 0, i;
@@ -970,6 +1026,8 @@ int main(int argc, char** argv)
          compiled = 1;
       else if (!strcmp(argv[i], "--unlimited"))
          unlimited = 1;
+      else if (!strcmp(argv[i], "--pieces"))
+         pieces = 1;
       else if (!strcmp(argv[i], "--find"))
          find = 1;
       else if (!strcmp(argv[i], "--dump"))
@@ -999,7 +1057,7 @@ int main(int argc, char** argv)
    side[0].snap = gsusnap_new;
    side[1].snap = same_layout ? gsusnap_new : gsusnap_ref;
 
-   if (find && !unlimited)
+   if (find && !unlimited && !pieces)
       saved = (uint8_t*) malloc(CMP_SIZE);
 
    for (n = 0; n < cases; n++)

@@ -289,7 +289,7 @@ uint32_t fx_run(uint32_t nInstructions)
 {
    GSU.vRomBuffer = ROM(R14);
 #ifdef FX_RECOMPILER
-   if (FX_REC_CAN_RUN(nInstructions) && fx_recompiler_ready())
+   if (fx_recompiler_ready())
       return fx_run_recompiled(nInstructions);
 #endif
    return fx_interpret(nInstructions);

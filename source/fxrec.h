@@ -15,15 +15,6 @@
 #endif
 
 #ifdef FX_RECOMPILER
-/* Compiled code does not count instructions, so it only runs programs that
- * go on until they stop. Test builds (FX_REC_COUNT) make it count, to be
- * able to compare it with the interpreter anywhere in a program. */
-#ifdef FX_REC_COUNT
-#define FX_REC_CAN_RUN(n) 1
-#else
-#define FX_REC_CAN_RUN(n) ((n) == ~(uint32_t) 0)
-#endif
-
 /* False if there is no memory for the code: the interpreter has to do it */
 int fx_recompiler_ready(void);
 /* fx_run with compiled code. The ROM buffer has to be filled. */

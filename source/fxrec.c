@@ -14,8 +14,7 @@
  * tests/gsu/ compares the two on random programs.
  *
  * Only code in ROM is compiled (nothing can change it, except cheats, which
- * throw the compiled code away), and only for runs without an instruction
- * limit. All games but Winter Gold run that way.
+ * throw the compiled code away).
  *
  * How it works:
  *
@@ -52,6 +51,15 @@
  *   when the block was compiled, and the same for registers with word
  *   addresses in them that they are even. If not, another version of the
  *   block that relies on nothing ("careful") takes over.
+ *
+ * - Runs with a limit. Most games let the GSU run until it stops, but Winter
+ *   Gold and Dirt Racer give it so many instructions for each line of the
+ *   picture. Their blocks count: each one begins with a look at whether all
+ *   of it still fits, and if not, the interpreter runs what is left. The next
+ *   run goes on in the middle of something, and the interpreter also does
+ *   that, up to the next jump. In between, the flags that nothing will read
+ *   may have old values; everything else is right after any number of
+ *   instructions.
  */
 
 #ifdef FX_RECOMPILER
@@ -77,6 +85,7 @@ extern FxRegs_s GSU;
 #endif
 #define MAX_INS      96             /* instructions in a block, without prefixes */
 #define MAX_COUNT    250            /* ... and with them */
+#define LIMIT_COUNT  40             /* the same for runs with a limit: what doesn't fit is interpreted */
 #define MAX_LEAVES   (2 * MAX_INS + 8)
 #define LOOK_AHEAD   64             /* instructions to follow from an exit */
 
@@ -875,7 +884,7 @@ static Known now;
 
 static void bug(const char* what)
 {
-#if defined(FX_REC_COUNT) || defined(FX_REC_CHECK)
+#ifdef FX_REC_CHECK
    fprintf(stderr, "GSU recompiler: %s\n", what);
    abort();
 #else
@@ -1320,6 +1329,7 @@ static struct
    uint32_t* dispatch;              /* to the address in HC1, with HT2 the tag's upper half */
    uint8_t   tried;
    uint8_t   dsp;                   /* the CPU has the DSP ASE, release 2 */
+   uint8_t   counting;              /* blocks count their instructions: there is a limit */
    uint32_t  flushes;
    uint32_t  num_blocks, num_exits;
    uint32_t  how;                   /* the context being compiled */
@@ -1398,14 +1408,12 @@ static void emit_leave(const Leave* l)
    if (l->kind == L_JUMP && l->is_loop)
       MOVE(HC1, HR(13));
    send_home(l->live);
-#ifdef FX_REC_COUNT
-   if (l->kind != L_BUDGET)
+   if (rec.counting && l->kind != L_BUDGET)
    {
       LW(HT1, OFS(vRecCount), HGSU);
       ADDIU(HT1, HT1, -(int32_t) l->count);
       SW(HT1, OFS(vRecCount), HGSU);
    }
-#endif
 
    if (l->kind == L_JUMP)
    {
@@ -2605,7 +2613,7 @@ static Block* compile(const State* start, uint32_t how)
       Ins* in = &ins[n];
       Ins* x  = &ins[n + 1];
 
-      if (n >= MAX_INS - 2 || count >= MAX_COUNT
+      if (n >= MAX_INS - 2 || count >= (rec.counting ? LIMIT_COUNT : MAX_COUNT)
             || (count && is_clean(&st) && st.r15 == (uint16_t) (st.at + 1)
                 && (find_block(place_of(&st), how & HOW_CONTEXT) || !memcmp(&st, start, sizeof(st)))))
       {
@@ -2757,7 +2765,7 @@ static Block* compile(const State* start, uint32_t how)
    now.sz.kind = now.c.kind = now.ov.kind = K_HOME;
    now.lr      = LR_HOME;
    now.romsaved = (how & HOW_ROMSAVED) != 0;
-#ifdef FX_REC_COUNT
+   if (rec.counting)
    {
       Cond c;
       Leave* l = new_leave(L_BUDGET, start, F_ALL, 0, -1);
@@ -2769,7 +2777,6 @@ static Block* compile(const State* start, uint32_t how)
       l->from  = emit_branch(&c);
       l->known = now;
    }
-#endif
    if (check13 >= 0 || even)
    {
       State again = *start;
@@ -2811,11 +2818,7 @@ static Block* compile(const State* start, uint32_t how)
          l->is_loop = 1;
       }
    }
-#ifdef FX_REC_COUNT
-   block->body = block->entry;
-#else
-   block->body = cp;
-#endif
+   block->body = rec.counting ? block->entry : cp;
    fill_from = cp;
    now.even  = (uint16_t) even;
 
@@ -3100,48 +3103,82 @@ static uint32_t state_from_gsu(State* st)
    return how;
 }
 
-/* Lets the interpreter run at least "steps" instructions, and on until
- * compiled code can take over. False if the GSU is done before that. */
+/* Lets the interpreter run "steps" instructions, and on until compiled code
+ * can take over. False if the GSU is done before that. */
 static int interpret(uint32_t steps)
 {
-   for (;;)
+   for (;; steps = 0)
    {
-      uint32_t n = 1;
+      uint32_t n = steps ? steps : 1;
       if (PBR >= 0x60 || (ROMBR & ~3u) == 0x70)
          n = 256;                   /* code or data in RAM: may take a while */
       else if (steps == 0 && GSU.vPipe == PRGBANK(R15 - 1))
          return 1;
-#ifdef FX_REC_COUNT
-      if (GSU.vRecCount <= 0)
+      if (rec.counting)
       {
-         GSU.vCounter = ~(uint32_t) 0;
-         return 0;
+         if (GSU.vRecCount <= 0)
+         {
+            GSU.vCounter = ~(uint32_t) 0;
+            return 0;
+         }
+         if (n > (uint32_t) GSU.vRecCount)
+            n = (uint32_t) GSU.vRecCount;
+         GSU.vRecCount -= (int32_t) n;
       }
-      if (n > (uint32_t) GSU.vRecCount)
-         n = (uint32_t) GSU.vRecCount;
-      GSU.vRecCount -= (int32_t) n;
-#endif
       fx_interpret(n);
       if (!TF(G))
          return 0;
-      if (steps)
-         steps--;
    }
+}
+
+/* How many instructions it is to the next jump or branch and the one behind
+ * it. A wrong number does no harm, only that a block begins at another place:
+ * this doesn't look at what registers are written. */
+static uint32_t steps_to_jump(void)
+{
+   uint32_t at = R15 - 1;
+   uint32_t n;
+
+   for (n = 0; n < LIMIT_COUNT; n++)
+   {
+      uint32_t op = GSU.pvPrgBank[at & 0xffff];
+      if (op == 0x00)
+         break;
+      if ((op >= 0x05 && op <= 0x0f) || op == 0x3c || (op >= 0x98 && op <= 0x9d) || op == 0xaf || op == 0xff)
+         return n + 2;
+      at += op >= 0xf0 ? 3 : (op & 0xf0) == 0xa0 ? 2 : 1;
+   }
+   return n;
 }
 
 uint32_t fx_run_recompiled(uint32_t nInstructions)
 {
+#ifdef FX_REC_COUNT
+   const uint8_t counting = 1;
+#else
+   const uint8_t counting = nInstructions != ~(uint32_t) 0;
+#endif
    const uint32_t* code;
    uint32_t how, i;
    State st;
 
    if (!TF(G))
       return fx_interpret(nInstructions);
+   if (rec.counting != counting)
+   {
+      flush_all();
+      rec.counting = counting;
+   }
 
    for (i = 0; i < 16; i++)
       GSU.vRecNibble[i] = (i & 1 ? 0xff : 0) | (i & 2 ? 0xff00 : 0) | (i & 4 ? 0xff0000 : 0) | (i & 8 ? 0xff000000 : 0);
    GSU.vRecCount = (int32_t) nInstructions;
-   if (!interpret(0))
+#ifdef FX_REC_COUNT
+   i = 0;                           /* blocks from everywhere */
+#else
+   i = counting ? steps_to_jump() : 0;
+#endif
+   if (!interpret(i))
       return nInstructions - GSU.vInstCount;
    how  = state_from_gsu(&st);
    code = get_block(&st, how)->entry;
@@ -3186,10 +3223,8 @@ uint32_t fx_run_recompiled(uint32_t nInstructions)
                uint32_t* to = way_in(b, x->r13, x->even);
                *x->jump = jump_word(to);
                __builtin___clear_cache((char*) x->jump, (char*) (x->jump + 1));
-#ifndef FX_REC_COUNT
-               if (x->branch && aim(x->branch, to))
+               if (!rec.counting && x->branch && aim(x->branch, to))
                   __builtin___clear_cache((char*) x->branch, (char*) (x->branch + 1));
-#endif
             }
             code = b->entry;
             break;

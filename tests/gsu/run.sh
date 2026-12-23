@@ -6,8 +6,9 @@
 #
 # With a compiler for the CPUs that the recompiler (source/fxrec.c) makes
 # code for, the recompiler is tested as well, in every variant: with and
-# without the DSP instructions, counting instructions (which allows a
-# comparison anywhere in a program) and the way games run it, and with
+# without the DSP instructions, with every flag right after any number of
+# instructions (which allows a comparison anywhere in a program) and the ways
+# games run it: until the program stops, or in pieces. The last one has
 # buffers so small that it keeps throwing its code away.
 #
 # Environment:
@@ -68,7 +69,7 @@ if [ -z "$NEW$REF" ] && printf '#include "fxrec.h"\n#ifdef FX_RECOMPILER\nyes_it
       | $CC $CFLAGS $inc -E - | grep -q yes_it_does; then
    small="-DCODE_BYTES=262144 -DJUMPS_SIZE=4"
    for dsp in $DSP; do
-      build_new "rec_count$dsp" -DFX_REC_DSP="$dsp" -DFX_REC_COUNT -DFX_REC_ALL_LIVE
+      build_new "rec_count$dsp" -DFX_REC_DSP="$dsp" -DFX_REC_CHECK -DFX_REC_COUNT -DFX_REC_ALL_LIVE
       build_new "rec_game$dsp" -DFX_REC_DSP="$dsp" -DFX_REC_CHECK
       build_new "rec_small$dsp" -DFX_REC_DSP="$dsp" -DFX_REC_CHECK $small
       for name in "rec_count$dsp" "rec_game$dsp" "rec_small$dsp"; do
@@ -78,6 +79,11 @@ if [ -z "$NEW$REF" ] && printf '#include "fxrec.h"\n#ifdef FX_RECOMPILER\nyes_it
          esac
          echo "== recompiler: $name"
          $RUN "$OUT/gsutest" "$OUT/$name.so" "$OUT/gsu_ref.so" --compiled $how --all-opcodes "$@" || status=$?
+         case $name in
+         rec_count*) continue ;;
+         esac
+         echo "== recompiler: $name, in pieces"
+         $RUN "$OUT/gsutest" "$OUT/$name.so" "$OUT/gsu_ref.so" --compiled --pieces --all-opcodes "$@" || status=$?
       done
    done
 fi

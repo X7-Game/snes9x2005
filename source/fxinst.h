@@ -176,7 +176,7 @@ typedef struct
    uint32_t    vRecSZ;                   /* sign and zero flags */
    uint32_t    vRecOV;                   /* overflow flag, in bit 31 */
    uint32_t    vRecTag;                  /* where a jump to an unknown address went */
-   int32_t     vRecCount;                /* instructions left (test builds only) */
+   int32_t     vRecCount;                /* instructions left, if there is a limit */
    uint32_t    vRecPlanes[2];            /* the color register's low and high nibble as bit planes */
    uint32_t    vRecNibble[16];           /* every nibble as bit planes */
 } FxRegs_s;
