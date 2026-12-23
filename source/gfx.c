@@ -3933,6 +3933,27 @@ static void DrawBackdropWindows(bool Last, int Kind, uint32_t StartY, uint32_t E
    } while (++c < pClip->Count [5]);
 }
 
+/* Part of a row of depths, in words of four and a multiple of 32. They are in
+ * the data cache, where a call of memset() for each takes twice as long. */
+static INLINE void FillDepths(uint8_t* Depths, uint32_t Value, uint32_t Count)
+{
+   uint32_t* d = (uint32_t*) Depths;
+   const uint32_t* End = (const uint32_t*) (Depths + Count);
+
+   do
+   {
+      d [0] = Value;
+      d [1] = Value;
+      d [2] = Value;
+      d [3] = Value;
+      d [4] = Value;
+      d [5] = Value;
+      d [6] = Value;
+      d [7] = Value;
+      d += 8;
+   } while (d != End);
+}
+
 /* The colour of the backdrop on a row of the picture */
 #define BACK_COLOUR(y) (GFX.LineBackColour [(y) >> GFX.TwoRows])
 
@@ -3948,7 +3969,7 @@ static void DrawBand(void)
    {
       DrawBackdropWindows(false, BACKDROP_FILL, y, y, PPU.ForcedBlanking ? BLACK : BACK_COLOUR(y));
       if (!PPU.ForcedBlanking)
-         memset(GFX.ZBuffer + y * GFX.ZPitch, 0, Width);
+         FillDepths(GFX.ZBuffer + y * GFX.ZPitch, 0, Width);
    }
 
    if (!PPU.ForcedBlanking)
@@ -4002,8 +4023,8 @@ static void DrawBandWithMath(void)
    {
       const ClipData* pClip = ROW_CLIP(y) + 1;
       uint8_t* SubDepth = GFX.SubZBuffer + y * GFX.ZPitch;
-      memset(GFX.ZBuffer + y * GFX.ZPitch, 0, Width);
-      memset(SubDepth, pClip->Count [5] ? 0 : 1, Width);
+      FillDepths(GFX.ZBuffer + y * GFX.ZPitch, 0, Width);
+      FillDepths(SubDepth, pClip->Count [5] ? 0 : 0x01010101, Width);
       for (c = 0; c < pClip->Count [5]; c++)
          if (pClip->Right [c][5] > pClip->Left [c][5])
             memset(SubDepth + (pClip->Left [c][5] << GFX.HiRes), 1, (pClip->Right [c][5] - pClip->Left [c][5]) << GFX.HiRes);
