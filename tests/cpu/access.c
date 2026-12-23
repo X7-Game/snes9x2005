@@ -108,6 +108,20 @@ void ct_frame(uint32_t buttons)
    retro_run();
 }
 
+/* What a pointer into one of the memories points to: each core has them at other
+ * addresses */
+static uint32_t place(const uint8_t* pointer)
+{
+   const struct { const uint8_t* start; uint32_t size; } memory[] = {
+      {Memory.ROM, MAX_ROM_SIZE}, {Memory.RAM, 0x20000}, {Memory.SRAM, 0x20000}, {Memory.FillRAM, 0x8000}};
+   uint32_t i;
+
+   for (i = 0; i < sizeof(memory) / sizeof(memory[0]); i++)
+      if (pointer >= memory[i].start && pointer < memory[i].start + memory[i].size)
+         return (i << 28) | (pointer - memory[i].start);
+   return ~0u;
+}
+
 /* The last byte on the bus, which is read where there is nothing. With an SA-1
  * it's not the same: both CPUs' instructions change it in the original. */
 #define BUS (Settings.SA1 ? 0 : OpenBus)
@@ -156,6 +170,16 @@ void __wrap_RenderLine(uint8_t line)
 
 uint8_t __wrap_S9xDoHDMA(uint8_t channels)
 {
+   extern uint8_t* HDMABasePointers [8];
+   extern uint8_t* HDMAMemPointers [8];
+   int             i;
+
+   /* If a program changes a channel that has found the end of its table, what is
+    * in here from before ends up in $43x5. That is a pointer, so it's not the
+    * same in both cores. */
+   for (i = 0; i < 8; i++)
+      if (!HDMAMemPointers[i])
+         HDMABasePointers[i] = NULL;
    event();
    return __real_S9xDoHDMA(channels);
 }
@@ -212,7 +236,7 @@ int ct_registers(const char** names, uint32_t* values)
    VALUE("APU timer 2", APU.Timer[2])
    VALUE("sound", sound)
    VALUE("clocks at the lines' ends", events)
-   VALUE("last instruction", (uintptr_t) CPU.PCAtOpcodeStart & 0xffff)
+   VALUE("last instruction", place(CPU.PCAtOpcodeStart))
    VALUE("last byte on the bus", BUS)
    if (Settings.SA1)
    {
@@ -325,6 +349,9 @@ const uint8_t* ct_memory(int which, const char** name, uint32_t* size)
       *size = sizeof(DMA);
       return (const uint8_t*) DMA;
    case 8:
+      /* This one is set at the start of each frame. Until then it depends on
+       * when the last lines were drawn. */
+      PPU.RecomputeClipWindows = true;
       *name = "the picture's registers";
       *size = sizeof(PPU);
       return (const uint8_t*) &PPU;

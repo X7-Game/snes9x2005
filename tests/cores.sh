@@ -55,13 +55,14 @@ build_core() {
       o=$OUT/$name/$f.o
       objects="$objects $o"
       if [ ! -e "$o" ] || [ -n "$(find "$src" "$tree"/source/*.h "$here"/*.h -newer "$o" 2>/dev/null | head -1)" ]; then
+         rm -f "$o" # or an old one is taken if this fails
          # shellcheck disable=SC2086
          $CC $flags -c "$src" -o "$o" &
       fi
    done
    wait
    # shellcheck disable=SC2086
-   $CC $CFLAGS -shared -Wl,-Bsymbolic $wrap $objects -lm -o "$OUT/$name.so"
+   $CC $CFLAGS -shared -Wl,-Bsymbolic $wrap $objects -lm -o "$OUT/$name.so" || exit 1
 }
 
 # run_test PROGRAM [options]: compare the two cores and exit
