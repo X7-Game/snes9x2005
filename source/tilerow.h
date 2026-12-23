@@ -53,6 +53,20 @@ TILE_INLINE uint32_t LOADU(const void* p)
 #define STOREW(p, x)  STOREU(p, x)
 #endif
 
+/* NEW_LINE(p): the 32 bytes at p, which begin on a line of the data cache, are
+ * all about to be written, so there is no need to read them from memory first.
+ * Filling a picture takes a third of the time then. The line has anything in
+ * it afterwards. As this would wipe out more than 32 bytes on a CPU with longer
+ * lines, it is only for the one that it was tried on. TEST_NEW_LINES is for the
+ * tests, on any CPU: it puts rubbish there. */
+#if defined(TEST_NEW_LINES)
+#define NEW_LINE(p) memset((void*) (p), 0x5a, 32)
+#elif defined(_MIPS_TUNE_74KC) || defined(_MIPS_TUNE_74KF) || defined(_MIPS_TUNE_74KF2_1) || defined(_MIPS_TUNE_74KF1_1) || defined(_MIPS_TUNE_74KF3_2)
+#define NEW_LINE(p) __asm__ volatile("pref 30, 0(%0)" : : "r" (p) : "memory")
+#else
+#define NEW_LINE(p) ((void) 0)
+#endif
+
 /* The colour math of a tile, as in $2131: add or subtract, and halve the
  * result ("1_2") where the sub-screen has a pixel. FADD1_2 and FSUB1_2 are for
  * when the sub-screen is not used: they halve with the fixed colour. */
@@ -802,8 +816,11 @@ TILE_INLINE void FillPixels(uint16_t* p, const uint16_t* end, uint32_t c)
       return;
    if ((uintptr_t) p & 2)
       *p++ = (uint16_t) c;
+   for (; ((uintptr_t) p & 28) && end - p >= 2; p += 2)
+      STOREW(p, c);
    for (; end - p >= 16; p += 16)
    {
+      NEW_LINE(p);
       STOREW(p, c);
       STOREW(p + 2, c);
       STOREW(p + 4, c);
