@@ -13,9 +13,12 @@
  * to run the loop: it's enough to know its instructions and how long they take.
  *
  * record_idle() runs a round with the old functions, which tell what they
- * access. If all the registers are the same after it, and the memory too, it's
- * such a loop. From then on it's found again by the address of its
- * instructions.
+ * access. If the memory is the same after it, and so are all the registers that
+ * the loop reads before it writes to them, it's such a loop. From then on it's
+ * found again by the address of its instructions.
+ *
+ * The other registers can have any value then. Those that the loop writes to
+ * are the same in each round but the first one, and the rest just stays.
  */
 
 #include "snes9x.h"
@@ -47,6 +50,23 @@ typedef struct
    int16_t  speed;  /* CPU.MemSpeed */
    int16_t  bus;    /* OpenBus: the first round may begin with another one */
 } SState;
+
+/* The parts of an SState, for what an instruction reads and writes */
+#define PART_AL    0x0001
+#define PART_AH    0x0002
+#define PART_A     0x0003
+#define PART_X     0x0004
+#define PART_XH    0x0008 /* only for SEP: the high bytes of X and Y */
+#define PART_Y     0x0010
+#define PART_S     0x0020
+#define PART_D     0x0040
+#define PART_DB    0x0080
+#define PART_C     0x0100
+#define PART_Z     0x0200
+#define PART_N     0x0400
+#define PART_V     0x0800
+#define PART_REST  0x1000 /* the other flags, PB, PC and CPU.MemSpeed */
+#define PART_ALL   0x1fff
 
 /* What an instruction does with the main CPU's clock and CPU.WaitAddress */
 typedef struct
@@ -111,6 +131,9 @@ typedef struct
    uint32_t  watched;            /* so many bytes from here */
    uint32_t  code[IDLE_STEPS];
    SState    state[IDLE_STEPS + 1]; /* before each instruction */
+   uint16_t  writes[IDLE_STEPS]; /* the parts that each instruction writes to, */
+   uint16_t  needs[IDLE_STEPS];  /* and those that must be the same before it */
+   uint16_t  written;            /* what all of them write to */
 } __attribute__((aligned(32))) SIdle;
 
 typedef struct
@@ -127,6 +150,8 @@ typedef struct
    int32_t    failures;          /* what patience was set to after the last one */
    int32_t    free;
    int32_t    oldest;
+   bool       differs;           /* the CPU fell asleep in another state than */
+   SState     start;             /* the loop's: in this one */
    SIdleEntry entry[64];         /* by IDLE_INDEX */
    SIdle      idle[IDLE_LOOPS + 1];
 } SIdles;
@@ -139,7 +164,9 @@ typedef struct
 /* get_state(), set_state() and same_state(): between an SState and a CPU's
  * structures. REGS has the registers and flags, PTRS the pointers. All three
  * leave out the bus but get_state().
- * look_up(): is the CPU in a wait loop? */
+ * look_up(): is the CPU in a wait loop?
+ * wake_up(): set the state before the instruction "at" of a loop, so many
+ * instructions after the CPU fell asleep in it. */
 #define PACKED_FLAGS(REGS) \
    ((REGS.Registers.P.W & ~(Carry | Zero | Negative | Overflow)) | REGS._Carry | (REGS._Zero ? 0 : Zero) | \
     (REGS._Negative & Negative) | (REGS._Overflow ? Overflow : 0))
@@ -196,8 +223,16 @@ static int32_t look_up(SIdles* idles, const SIdleEntry** found) \
    if (entry->pc == PTRS.PC) \
    { \
       SIdle* idle = entry->idle; \
+      bool   same; \
  \
-      if (same_state(&idle->state[entry->step]) && (!idle->in_ram || S9xIdleSameCode(idle))) \
+      idles->differs = !same_state(&idle->state[entry->step]); \
+      same = !idles->differs; \
+      if (!same) \
+      { \
+         get_state(&idles->start); \
+         same = !(S9xIdleDifference(&idle->state[entry->step], &idles->start) & idle->needs[entry->step]); \
+      } \
+      if (same && (!idle->in_ram || S9xIdleSameCode(idle))) \
       { \
          if (S9xIdleSameMemory(idle)) \
          { \
@@ -220,6 +255,19 @@ static int32_t look_up(SIdles* idles, const SIdleEntry** found) \
       } \
    } \
    return --idles->patience > 0 ? IDLE_RUN : IDLE_RECORD; \
+} \
+ \
+static void wake_up(SIdles* idles, const SIdle* idle, int32_t at, uint32_t steps) \
+{ \
+   if (idles->differs) \
+   { \
+      SState state; \
+ \
+      S9xIdleState(&state, idle, at, steps, &idles->start); \
+      set_state(&state); \
+   } \
+   else \
+      set_state(&idle->state[at]); \
 }
 
 /* cpuloop.c */
@@ -228,7 +276,9 @@ SIdle* S9xIdleStart(SIdles* idles);
 void S9xIdleStep(SIdle* idle, const uint8_t* pc);
 void S9xIdlePoll(SIdle* idle, uint8_t* pointer, int32_t value);
 bool S9xIdlePollSA1(SIdle* idle, uint32_t offset);
-bool S9xIdleFinish(SIdles* idles);
+bool S9xIdleFinish(SIdles* idles, const SState* end);
+uint32_t S9xIdleDifference(const SState* a, const SState* b);
+void S9xIdleState(SState* state, const SIdle* idle, int32_t at, uint32_t steps, const SState* start);
 void S9xIdleFailed(SIdles* idles);
 bool S9xIdleSameCode(const SIdle* idle);
 bool S9xIdleSameMemory(const SIdle* idle);

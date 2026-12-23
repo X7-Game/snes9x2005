@@ -540,17 +540,298 @@ bool S9xIdlePollSA1(SIdle* idle, uint32_t offset)
    }
 }
 
-/* The CPU is back where it was at the first instruction, in the same state */
-bool S9xIdleFinish(SIdles* idles)
+/* What does an instruction read and write? "p" has the flags M and X. The
+ * parts that it writes to must be exact, but it may read less. Returns false
+ * if that isn't known here. */
+static bool registers(uint32_t code, uint32_t p, uint32_t* reads, uint32_t* writes)
+{
+   static const uint8_t addressing[32] = /* by the lower bits: what's in the address */
+   {
+      0, PART_D | PART_X | PART_DB, 0, PART_S, 0, PART_D, 0, PART_D,
+      0, 0, 0, 0, 0, PART_DB, 0, 0,
+      0, PART_D | PART_Y | PART_DB, PART_D | PART_DB, PART_S | PART_Y | PART_DB, 0, PART_D | PART_X, 0, PART_D | PART_Y,
+      0, PART_DB | PART_Y, 0, 0, 0, PART_DB | PART_X, 0, PART_X
+   };
+   const uint32_t a = p & MemoryFlag ? PART_AL : PART_A;
+   const uint32_t nz = PART_N | PART_Z;
+   const uint32_t opcode = code & 0xff;
+   uint32_t       r = 0;
+   uint32_t       w = 0;
+
+   switch (opcode)
+   {
+   /* BIT, and what loads, stores and compares X and Y */
+   case 0x24: r = a | PART_D; w = nz | PART_V; break;
+   case 0x2c: r = a | PART_DB; w = nz | PART_V; break;
+   case 0x34: r = a | PART_D | PART_X; w = nz | PART_V; break;
+   case 0x3c: r = a | PART_DB | PART_X; w = nz | PART_V; break;
+   case 0x89: r = a; w = PART_Z; break;
+   case 0xa2: w = PART_X | nz; break;
+   case 0xa6: r = PART_D; w = PART_X | nz; break;
+   case 0xae: r = PART_DB; w = PART_X | nz; break;
+   case 0xb6: r = PART_D | PART_Y; w = PART_X | nz; break;
+   case 0xbe: r = PART_DB | PART_Y; w = PART_X | nz; break;
+   case 0xa0: w = PART_Y | nz; break;
+   case 0xa4: r = PART_D; w = PART_Y | nz; break;
+   case 0xac: r = PART_DB; w = PART_Y | nz; break;
+   case 0xb4: r = PART_D | PART_X; w = PART_Y | nz; break;
+   case 0xbc: r = PART_DB | PART_X; w = PART_Y | nz; break;
+   case 0x86: r = PART_X | PART_D; break;
+   case 0x8e: r = PART_X | PART_DB; break;
+   case 0x96: r = PART_X | PART_D | PART_Y; break;
+   case 0x84: r = PART_Y | PART_D; break;
+   case 0x8c: r = PART_Y | PART_DB; break;
+   case 0x94: r = PART_Y | PART_D | PART_X; break;
+   case 0x64: r = PART_D; break;
+   case 0x74: r = PART_D | PART_X; break;
+   case 0x9c: r = PART_DB; break;
+   case 0x9e: r = PART_DB | PART_X; break;
+   case 0xe0: r = PART_X; w = nz | PART_C; break;
+   case 0xe4: r = PART_X | PART_D; w = nz | PART_C; break;
+   case 0xec: r = PART_X | PART_DB; w = nz | PART_C; break;
+   case 0xc0: r = PART_Y; w = nz | PART_C; break;
+   case 0xc4: r = PART_Y | PART_D; w = nz | PART_C; break;
+   case 0xcc: r = PART_Y | PART_DB; w = nz | PART_C; break;
+   /* Branches and jumps */
+   case 0x10: case 0x30: r = PART_N; break;
+   case 0x50: case 0x70: r = PART_V; break;
+   case 0x90: case 0xb0: r = PART_C; break;
+   case 0xd0: case 0xf0: r = PART_Z; break;
+   case 0x42: case 0xdb: r = nz | PART_C | PART_V; break; /* waits, and may branch */
+   case 0x80: case 0x82: case 0x4c: case 0x5c: case 0x6c: case 0xdc: break;
+   case 0x7c: r = PART_X; break;
+   case 0x20: case 0x22: case 0x60: case 0x6b: r = w = PART_S; break;
+   case 0xfc: r = PART_S | PART_X; w = PART_S; break;
+   /* The stack */
+   case 0x48: r = PART_S | a; w = PART_S; break;
+   case 0xda: r = PART_S | PART_X; w = PART_S; break;
+   case 0x5a: r = PART_S | PART_Y; w = PART_S; break;
+   case 0x8b: r = PART_S | PART_DB; w = PART_S; break;
+   case 0x0b: case 0xd4: r = PART_S | PART_D; w = PART_S; break;
+   case 0x4b: case 0xf4: case 0x62: r = w = PART_S; break;
+   case 0x68: r = PART_S; w = PART_S | a | nz; break;
+   case 0xfa: r = PART_S; w = PART_S | PART_X | nz; break;
+   case 0x7a: r = PART_S; w = PART_S | PART_Y | nz; break;
+   case 0xab: r = PART_S; w = PART_S | PART_DB | nz; break;
+   case 0x2b: r = PART_S; w = PART_S | PART_D | nz; break;
+   /* From one register to another, or the same */
+   case 0x1a: case 0x3a: r = a; w = a | nz; break;
+   case 0x0a: case 0x4a: r = a; w = a | nz | PART_C; break;
+   case 0x2a: case 0x6a: r = a | PART_C; w = a | nz | PART_C; break;
+   case 0xe8: case 0xca: r = PART_X; w = PART_X | nz; break;
+   case 0xc8: case 0x88: r = PART_Y; w = PART_Y | nz; break;
+   case 0xaa: r = PART_A; w = PART_X | nz; break;
+   case 0xa8: r = PART_A; w = PART_Y | nz; break;
+   case 0x8a: r = PART_X; w = a | nz; break;
+   case 0x98: r = PART_Y; w = a | nz; break;
+   case 0x9b: r = PART_X; w = PART_Y | nz; break;
+   case 0xbb: r = PART_Y; w = PART_X | nz; break;
+   case 0xba: r = PART_S; w = PART_X | nz; break;
+   case 0x9a: r = PART_X; w = PART_S; break;
+   case 0x5b: r = PART_A; w = PART_D | nz; break;
+   case 0x7b: r = PART_D; w = PART_A | nz; break;
+   case 0x1b: r = PART_A; w = PART_S; break;
+   case 0x3b: r = PART_S; w = PART_A | nz; break;
+   case 0xeb: r = PART_A; w = PART_A | nz; break;
+   /* Flags. SEP clears the high bytes of X and Y. */
+   case 0x18: case 0x38: w = PART_C; break;
+   case 0xb8: w = PART_V; break;
+   case 0xc2:
+   case 0xe2:
+      code >>= 8;
+      w = (code & Carry ? PART_C : 0) | (code & Zero ? PART_Z : 0) | (code & Negative ? PART_N : 0) |
+          (code & Overflow ? PART_V : 0) | (opcode == 0xe2 && (code & IndexFlag) ? PART_XH : 0);
+      break;
+   case 0xea: case 0xcb: break;
+   default:
+      if ((opcode & 0x1f) != 0x09 && !addressing[opcode & 0x1f] && (opcode & 0x1f) != 0x0f)
+         return false; /* what changes memory, and a few others */
+      r = addressing[opcode & 0x1f];
+      switch (opcode >> 5)
+      {
+      case 3: /* ADC */
+      case 7: /* SBC */
+         r |= a | PART_C;
+         w = a | nz | PART_C | PART_V;
+         break;
+      case 4: /* STA */
+         r |= a;
+         break;
+      case 5: /* LDA */
+         w = a | nz;
+         break;
+      case 6: /* CMP */
+         r |= a;
+         w = nz | PART_C;
+         break;
+      default: /* ORA, AND, EOR */
+         r |= a;
+         w = a | nz;
+      }
+   }
+   *reads = r;
+   *writes = w;
+   return true;
+}
+
+/* Which parts must be the same before each instruction for the loop to go on
+ * in the same way? Those that it reads before it writes to them. */
+static void find_needs(SIdle* idle)
+{
+   uint32_t reads[IDLE_STEPS];
+   uint32_t needs = PART_REST;
+   uint32_t written = 0;
+   int32_t  i;
+
+   for (i = 0; i < idle->count; i++)
+   {
+      uint32_t writes;
+
+      if (!registers(idle->code[i], idle->state[i].dp >> 16, &reads[i], &writes))
+      {
+         /* All must be the same, then */
+         for (i = 0; i < idle->count; i++)
+            idle->writes[i] = idle->needs[i] = PART_ALL;
+         idle->written = PART_ALL;
+         return;
+      }
+      idle->writes[i] = writes;
+      written |= writes;
+   }
+   idle->written = written;
+   for (i = idle->count * 2 - 1; i >= 0; i--)
+   {
+      int32_t at = i < idle->count ? i : i - idle->count;
+
+      needs = (needs & ~idle->writes[at]) | reads[at];
+      idle->needs[at] = needs;
+   }
+}
+
+/* In which parts are they different? */
+uint32_t S9xIdleDifference(const SState* a, const SState* b)
+{
+   uint32_t ax = a->ax ^ b->ax;
+   uint32_t ys = a->ys ^ b->ys;
+   uint32_t dp = a->dp ^ b->dp;
+   uint32_t parts = 0;
+
+   if (ax & 0x000000ff)
+      parts |= PART_AL;
+   if (ax & 0x0000ff00)
+      parts |= PART_AH;
+   if (ax & 0xffff0000)
+      parts |= PART_X;
+   if (ys & 0x0000ffff)
+      parts |= PART_Y;
+   if (ys & 0xffff0000)
+      parts |= PART_S;
+   if (dp & 0x0000ffff)
+      parts |= PART_D;
+   if (dp & (Carry << 16))
+      parts |= PART_C;
+   if (dp & (Zero << 16))
+      parts |= PART_Z;
+   if (dp & (Negative << 16))
+      parts |= PART_N;
+   if (dp & (Overflow << 16))
+      parts |= PART_V;
+   if (a->db != b->db)
+      parts |= PART_DB;
+   if ((dp & ~((uint32_t) (Carry | Zero | Negative | Overflow) << 16 | 0xffff)) || a->pb != b->pb || a->pc != b->pc ||
+       a->pcbase != b->pcbase || a->speed != b->speed)
+      parts |= PART_REST;
+   return parts;
+}
+
+/* Take only these parts from "state", and the others from "start" */
+static void mix_states(SState* state, const SState* start, uint32_t parts)
+{
+   uint32_t ax = 0;
+   uint32_t ys = 0;
+   uint32_t dp = 0;
+
+   if (parts & PART_AL)
+      ax |= 0x000000ff;
+   if (parts & PART_AH)
+      ax |= 0x0000ff00;
+   if (parts & PART_XH)
+   {
+      ax |= 0xff000000;
+      ys |= 0x0000ff00;
+   }
+   if (parts & PART_X)
+      ax |= 0xffff0000;
+   if (parts & PART_Y)
+      ys |= 0x0000ffff;
+   if (parts & PART_S)
+      ys |= 0xffff0000;
+   if (parts & PART_D)
+      dp |= 0x0000ffff;
+   if (!(parts & PART_C))
+      dp |= Carry << 16;
+   if (!(parts & PART_Z))
+      dp |= Zero << 16;
+   if (!(parts & PART_N))
+      dp |= Negative << 16;
+   if (!(parts & PART_V))
+      dp |= Overflow << 16;
+   dp ^= 0xffff0000; /* the other flags come from "state" */
+   state->ax = (state->ax & ax) | (start->ax & ~ax);
+   state->ys = (state->ys & ys) | (start->ys & ~ys);
+   state->dp = (state->dp & dp) | (start->dp & ~dp);
+   if (!(parts & PART_DB))
+      state->db = start->db;
+}
+
+/* The state before the instruction "at" of the loop, so many instructions
+ * after it was in the state "start" */
+void S9xIdleState(SState* state, const SIdle* idle, int32_t at, uint32_t steps, const SState* start)
+{
+   uint32_t written = idle->written;
+
+   *state = idle->state[at];
+   if (steps < idle->count)
+   {
+      /* Still in the first round */
+      written = 0;
+      while (steps-- > 0)
+      {
+         at = at > 0 ? at - 1 : idle->count - 1;
+         written |= idle->writes[at];
+      }
+   }
+   mix_states(state, start, written);
+}
+
+/* The CPU is back at the first instruction, in the state "end" */
+bool S9xIdleFinish(SIdles* idles, const SState* end)
 {
    SIdle*      idle = &idles->idle[idles->free];
    SIdleEntry* entry = &idles->entry[IDLE_INDEX(idle->state[0].pc)];
    uintptr_t   low = ~(uintptr_t) 0;
    uintptr_t   high = 0;
+   uint32_t    written = 0;
    int32_t     i;
 
    if (idle->bad || !S9xIdleSameMemory(idle))
       return false;
+   find_needs(idle);
+   if (S9xIdleDifference(&idle->state[0], end) & idle->needs[0])
+      return false;
+   if (idle->state[0].bus != end->bus)
+   {
+      idles->patience = 1; /* that was the first round: try again */
+      return false;
+   }
+   /* That may have been the first round. What an instruction writes to is the
+    * same from there on in the next ones. */
+   idle->state[0] = *end;
+   for (i = 1; i < idle->count; i++)
+   {
+      written |= idle->writes[i - 1];
+      mix_states(&idle->state[i], end, written);
+   }
 
    /* What could the SA-1 write to? */
    for (i = 0; i < idle->polls + (idle->in_ram ? idle->count : 0); i++)
@@ -767,13 +1048,11 @@ static bool record_idle(SLoop* F)
          return false;
       if (CPU.PC == idle->state[0].pc)
       {
-         if (!same_state(&idle->state[0]))
+         SState end;
+
+         get_state(&end);
+         if (!S9xIdleFinish(&F->idles, &end))
             return false;
-         if (idle->state[0].bus != F->bus)
-         {
-            F->idles.patience = 1; /* that was the first round: try again */
-            return false;
-         }
          for (i = 0; i < idle->count; i++)
          {
             idle->pace[i].target = NOWHERE;
@@ -783,7 +1062,7 @@ static bool record_idle(SLoop* F)
          }
          find_rounds(idle);
          idle->nap.all = NO_NAP;
-         return S9xIdleFinish(&F->idles);
+         return true;
       }
       get_state(&idle->state[idle->count]);
    } while (idle->count < IDLE_STEPS && CPU.Cycles < CPU.NextEvent && !finishedFrame &&
@@ -904,6 +1183,7 @@ static bool sleep_in(SLoop* F, SIdle* idle, int32_t at)
    bool     more = false;
    bool     changed = false;
    bool     waiting;
+   uint32_t steps = 0;
    SWalk    w;
    int32_t  i;
 
@@ -1032,6 +1312,7 @@ static bool sleep_in(SLoop* F, SIdle* idle, int32_t at)
          F->log_end = w.lg;
       }
 
+      steps += F->log_end - F->log;
       F->bus = idle->state[w.at].bus;
       if (w.blocked && sa1)
          run_sa1(F, w.lg); /* it may interrupt the next instruction */
@@ -1058,7 +1339,7 @@ static bool sleep_in(SLoop* F, SIdle* idle, int32_t at)
 
    run_apu(F); /* the log isn't good for anything else */
    F->sleeping = NULL;
-   set_state(&idle->state[w.at]);
+   wake_up(&F->idles, idle, w.at, steps);
    CPU.MemSpeed = idle->state[w.at].speed;
    CPU.MemSpeedx2 = CPU.MemSpeed * 2;
    if (waiting && !CPU.WaitingForInterrupt)

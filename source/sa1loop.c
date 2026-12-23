@@ -43,7 +43,8 @@ typedef struct
    uintptr_t    watch;      /* ... from here */
    const SIdle* watching;
    const SIdle* asleep;     /* the wait loop that the SA-1 is in, */
-   int32_t      phase;      /* and the next instruction in it */
+   int32_t      phase;      /* where it fell asleep, */
+   uint32_t     steps;      /* and so many instructions ago */
    int32_t      windows;
    uint16_t     window[WINDOWS]; /* blocks of the map in the BW-RAM window */
    SBlock       map[MEMMAP_NUM_BLOCKS];
@@ -114,7 +115,7 @@ void S9xSA1Wake()
 {
    if (loop.asleep)
    {
-      set_state(&loop.asleep->state[loop.phase]);
+      wake_up(&loop.idles, loop.asleep, (loop.phase + loop.steps) % loop.asleep->count, loop.steps);
       loop.asleep = NULL;
    }
 }
@@ -182,7 +183,10 @@ static int32_t record_idle(SLoop* F, int32_t rem, bool* good)
          return rem;
       if (SA1.PC == idle->state[0].pc)
       {
-         *good = same_state(&idle->state[0]) && S9xIdleFinish(&F->idles);
+         SState end;
+
+         get_state(&end);
+         *good = S9xIdleFinish(&F->idles, &end);
          return rem;
       }
       get_state(&idle->state[idle->count]);
@@ -478,7 +482,7 @@ int32_t S9xSA1Turns(int32_t turns)
 
    if (F->asleep)
    {
-      F->phase = (F->phase + rem) % F->asleep->count;
+      F->steps += rem;
       return turns;
    }
 
@@ -502,14 +506,17 @@ int32_t S9xSA1Turns(int32_t turns)
          {
          case IDLE_SLEEP:
             F->asleep = entry->idle;
-            F->phase = (entry->step + rem) % entry->idle->count;
+            F->phase = entry->step;
+            F->steps = rem;
             return turns;
          case IDLE_RECORD:
             rem = record_idle(F, rem, &good);
             if (good)
             {
                F->asleep = F->idles.entry[IDLE_INDEX(SA1.PC)].idle;
-               F->phase = rem % F->asleep->count;
+               F->idles.differs = false;
+               F->phase = 0;
+               F->steps = rem;
                return turns;
             }
             S9xIdleFailed(&F->idles);
