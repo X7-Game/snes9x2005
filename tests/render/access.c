@@ -10,6 +10,7 @@
 #include "display.h"
 #include "gfx.h"
 #include "dma.h"
+#include "apu.h"
 
 static bool environment(unsigned cmd, void* data)
 {
@@ -61,6 +62,8 @@ bool rt_start(void)
    if (!retro_load_game(&game))
       return false;
    Memory.VRAM = video_memory;
+   Settings.APUEnabled = false;              /* DMA would let it run */
+   IAPU.APUExecuting = false;
    return true;
 }
 
@@ -86,10 +89,18 @@ void rt_cpu_write(uint16_t address, uint8_t byte)
    S9xSetCPU(byte, address);
 }
 
-/* New contents for the first 64 KB of the RAM */
+/* New contents for the RAM, 64 KB twice */
 void rt_ram(const uint8_t* data)
 {
    memcpy(Memory.RAM, data, 0x10000);
+   memcpy(Memory.RAM + 0x10000, data, 0x10000);
+}
+
+void rt_dma(uint8_t channel)
+{
+   CPU.NextEvent = 0x7fffffff;               /* no line ends meanwhile */
+   S9xDoDMA(channel);
+   mirror_vram();
 }
 
 /* What H-DMA does at the start of a frame, and before every line */
@@ -112,7 +123,7 @@ void rt_hdma(void)
 }
 
 /* What else than the picture has to be the same after a frame: the registers
- * and what they set, and the time that H-DMA took */
+ * and what they set, the memory, and the time that DMA took */
 const uint8_t* rt_state(size_t* size)
 {
    static struct
@@ -122,6 +133,8 @@ const uint8_t* rt_state(size_t* size)
       uint8_t registers [0x200];
       uint8_t dma_registers [0x80];
       int32_t cycles;
+      uint8_t vram [0x10000];
+      uint8_t ram [0x20000];
    } state;
 
    memcpy(&state.ppu, &PPU, sizeof(state.ppu));
@@ -130,6 +143,8 @@ const uint8_t* rt_state(size_t* size)
    memcpy(state.registers, Memory.FillRAM + 0x2100, sizeof(state.registers));
    memcpy(state.dma_registers, Memory.FillRAM + 0x4300, sizeof(state.dma_registers));
    state.cycles = CPU.Cycles;
+   memcpy(state.vram, Memory.VRAM, sizeof(state.vram));
+   memcpy(state.ram, Memory.RAM, sizeof(state.ram));
    *size = sizeof(state);
    return (const uint8_t*) &state;
 }

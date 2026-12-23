@@ -25,7 +25,8 @@
  * the frame line by line and changes some registers on the way: scroll
  * registers (often on every line, as games do with HDMA), windows, colour
  * math, the fixed and backdrop colours, the mode 7 matrix, now and then the
- * mode itself. Some of them come by H-DMA, from random tables. Some frames are skipped. What $213E says about too many sprites
+ * mode itself. Some of them come by H-DMA, from random tables, and there is DMA to all kinds of places.
+ * Some frames are skipped. What $213E says about too many sprites
  * has to be the same too, read at the end and now and then before.
  *
  * A case depends on nothing but its number: --seed N --cases 1 runs case N
@@ -51,6 +52,7 @@ typedef struct
    uint8_t (*read)(uint16_t);
    void (*cpu_write)(uint16_t, uint8_t);
    void (*ram)(const uint8_t*);
+   void (*dma)(uint8_t);
    void (*start_hdma)(void);
    void (*hdma)(void);
    const uint8_t* (*state)(size_t*);
@@ -61,6 +63,8 @@ typedef struct
    const uint8_t* (*picture)(int*, int*, int*);
    void (*fill)(uint8_t);
    uint32_t flags;             /* what was read during the frame */
+   int next_line;
+   bool begun;
    double seconds;
 } Core;
 
@@ -98,7 +102,7 @@ static uint8_t byte(void)
 
 /* Everything a frame does is put on this list first, so that both cores get
  * exactly the same and a frame can be drawn again. */
-enum { OP_WRITE, OP_LINE, OP_READ, OP_CPU_WRITE };
+enum { OP_WRITE, OP_LINE, OP_READ, OP_CPU_WRITE, OP_DMA };
 
 typedef struct
 {
@@ -111,8 +115,9 @@ typedef struct
 static Op ops[MAX_OPS];
 static int op_count;
 static uint8_t vram[0x10000];
-static uint8_t ram[0x10000];   /* the tables for H-DMA */
-static bool hdma;
+static uint8_t ram[0x10000];   /* the tables for H-DMA, and what DMA copies */
+static bool hdma, dma;
+static uint8_t hdma_channels;
 static int mode;               /* the frame's first mode */
 static bool skipped;           /* nothing is drawn */
 static uint8_t brightness;     /* the last value for $2100 */
@@ -329,6 +334,104 @@ static uint8_t make_mode(int only)
    return (uint8_t) (m | (chance(40) ? byte() & 0xf0 : 0) | (chance(50) ? 8 : 0));
 }
 
+/* Often the same comes again after 2 or 4 bytes */
+static void make_ram(void)
+{
+   uint32_t i, same = below(100), n = 2 << below(2);
+
+   for (i = 0; i < 0x10000; i++)
+      ram[i] = i >= n && chance(same) ? ram[i - n] : byte();
+}
+
+/* A DMA as games use it, or any other */
+static void make_dma(bool small)
+{
+   uint32_t kind = below(100), d = below(8) << 4, flags = 0, bank = chance(90) ? 0x7e : 0x7f;
+   uint32_t from = byte() | byte() << 8, mode = chance(80) ? 0 : chance(50) ? 2 : 6, reg, i;
+   uint32_t count = small ? 1 + below(300) : chance(80) ? 1 + below(3000) : (uint32_t) (byte() | byte() << 8);
+
+   /* Not a channel that H-DMA is using: with new registers, but an old pointer,
+    * that ends with an address in this process in its registers */
+   if (small && (hdma_channels & 1u << (d >> 4)))
+      return;
+
+   if (kind < 45)
+   {
+      mode = chance(90) ? 1 : 5;
+      reg = 0x18;
+   }
+   else if (kind < 62)
+   {
+      reg = 0x04;
+      if (chance(85))
+         count = 544;
+      w(0x2102, chance(80) ? 0 : byte());
+      w(0x2103, chance(75) ? 0 : chance(60) ? 0x80 : byte() & 0x81);
+      if (chance(6))
+         w(0x2104, byte());
+   }
+   else if (kind < 74)
+   {
+      reg = 0x22;
+      if (chance(60))
+         count = small ? 2 * (1 + below(16)) : 512;
+      w(0x2121, chance(60) ? 0 : byte());
+      if (chance(6))
+         w(0x2122, byte());
+   }
+   else if (kind < 82)
+   {
+      uint32_t to = chance(70) ? byte() | byte() << 8 | below(2) << 16 : (from + byte() - 128) & 0x1ffff;
+
+      reg = 0x80;
+      if (chance(90))
+         bank = 0;
+      if (chance(80))
+         from &= 0x1fff;
+      w(0x2181, (uint8_t) to);
+      w(0x2182, (uint8_t) (to >> 8));
+      w(0x2183, (uint8_t) (to >> 16));
+   }
+   else if (kind < 90)
+      reg = 0x18 + below(2);
+   else
+   {
+      mode = below(8);
+      reg = below(0x34);
+   }
+   if (reg == 0x18 || reg == 0x19)
+   {
+      w(0x2115, chance(75) ? 0x80 : chance(50) ? 0x80 | byte() : byte());
+      w(0x2116, byte());
+      w(0x2117, byte());
+   }
+   if (chance(7))
+      flags |= 0x08;                         /* always from the same address */
+   if (chance(5))
+      flags |= 0x10;                         /* downwards */
+   if (chance(4) && reg != 0x80)
+   {
+      flags |= 0x80;                         /* from the registers to the RAM */
+      reg = 0x34 + below(9);                 /* not the ports of the sound CPU */
+   }
+   else if (chance(8))
+      bank = 0;                              /* RAM, registers or ROM */
+   if (chance(5))
+      from = 0x10000 - 1 - below(count < 0x10000 ? count + 1 : 0x10000);
+   if (!bank && (from & 0xe000) == 0x6000)
+      from -= 0x6000;                        /* there the original can leave its memory */
+   cpu_write((uint16_t) (0x4300 + d), (uint8_t) (mode | flags));
+   cpu_write((uint16_t) (0x4301 + d), (uint8_t) reg);
+   cpu_write((uint16_t) (0x4302 + d), (uint8_t) from);
+   cpu_write((uint16_t) (0x4303 + d), (uint8_t) (from >> 8));
+   cpu_write((uint16_t) (0x4304 + d), (uint8_t) bank);
+   cpu_write((uint16_t) (0x4305 + d), (uint8_t) count);
+   cpu_write((uint16_t) (0x4306 + d), (uint8_t) (count >> 8));
+   i = op_count++;
+   ops[i].op = OP_DMA;
+   ops[i].value = (uint8_t) (d >> 4);
+}
+
 /* H-DMA on some channels: what games use most, or anything */
 static void make_hdma(void)
 {
@@ -340,11 +443,8 @@ static void make_hdma(void)
    };
    static const uint8_t bytes[8] = {1, 2, 2, 4, 4, 4, 2, 4};
    uint32_t channels = chance(30) ? byte() : 1u << below(8) | 1u << below(8) | 1u << below(8);
-   uint32_t at = 0x8000, same = below(100), i, d;
+   uint32_t at = 0x8000, d;                  /* the lower half is for indirect addressing */
 
-   /* the lower half is for indirect addressing. Often the same comes again. */
-   for (i = 0; i < 0x8000; i++)
-      ram[i] = i >= 4 && chance(same) ? ram[i - 4] : byte();
    for (d = 0; d < 8; d++)
    {
       const uint8_t* c = common[below(sizeof(common) / sizeof(common[0]))];
@@ -389,6 +489,7 @@ static void make_hdma(void)
       cpu_write((uint16_t) (0x4307 + d * 16), 0x7e);
    }
    cpu_write(0x420c, (uint8_t) channels);
+   hdma_channels = (uint8_t) channels;
 }
 
 /* The changes on the way down the screen. each[] says how often (in percent
@@ -399,7 +500,7 @@ enum { EV_SCROLL, EV_SCROLL_ALL, EV_WINDOW, EV_MATH, EV_LAYERS, EV_MODE7, EV_MOD
 static void make_frame(uint32_t number, int only_mode)
 {
    uint8_t each[EVENTS];
-   uint32_t i, y, small, colours, few;
+   uint32_t i, y, small, colours, few, in_picture;
    uint8_t m, setini, first_colour;
    bool move;
 
@@ -458,6 +559,13 @@ static void make_frame(uint32_t number, int only_mode)
    make_sprites();
    set_brightness(chance(90) ? 15 : byte());
    hdma = chance(30);
+   hdma_channels = 0;
+   dma = chance(30);
+   if (hdma || dma)
+      make_ram();
+   if (dma)
+      for (i = 1 + below(4); i; i--)
+         make_dma(false);
    if (hdma)
       make_hdma();
 
@@ -479,9 +587,12 @@ static void make_frame(uint32_t number, int only_mode)
       for (i = 0; i < EVENTS; i++)
          each[i] |= (uint8_t) below(3);
 
+   in_picture = dma && chance(30) ? 1 + below(5) : 0;
    for (y = 0; y < ((setini & 4) ? 239 : 224); y++)
    {
       line();
+      if (chance(in_picture))
+         make_dma(true);
       if (chance(each[EV_SCROLL]))
          set_scroll(below(8), small ? below(1 << (small * 4)) : rnd() >> 8);
       if (chance(each[EV_SCROLL_ALL]))
@@ -582,42 +693,92 @@ static void make_frame(uint32_t number, int only_mode)
    }
 }
 
-static void draw_frame(Core* c)
+static void play(Core* c, const Op* op)
 {
-   int i, y = 0;
-   bool begun = false;
-
-   c->flags = 0;
-   c->vram(vram);
-   if (hdma)
-      c->ram(ram);
-   for (i = 0; i < op_count; i++)
+   if (op->op == OP_WRITE)
+      c->write(op->address, op->value);
+   else if (op->op == OP_READ)
+      c->flags = c->flags * 31 + c->read(op->address);
+   else if (op->op == OP_CPU_WRITE)
+      c->cpu_write(op->address, op->value);
+   else if (op->op == OP_DMA)
+      c->dma(op->value);
+   else
    {
-      if (ops[i].op == OP_WRITE)
-         c->write(ops[i].address, ops[i].value);
-      else if (ops[i].op == OP_READ)
-         c->flags = c->flags * 31 + c->read(ops[i].address);
-      else if (ops[i].op == OP_CPU_WRITE)
-         c->cpu_write(ops[i].address, ops[i].value);
-      else
+      if (!c->begun)
       {
-         if (!begun)
-         {
-            if (hdma)
-               c->start_hdma();
-            c->begin_frame(!skipped);
-            begun = true;
-         }
-         if (y < c->height())
-         {
-            if (hdma)
-               c->hdma();
-            c->line(y++);
-         }
+         if (hdma)
+            c->start_hdma();
+         c->begin_frame(!skipped);
+         c->begun = true;
+      }
+      if (c->next_line < c->height())
+      {
+         if (hdma)
+            c->hdma();
+         c->line(c->next_line++);
       }
    }
+}
+
+static void start_frame(Core* c)
+{
+   c->flags = 0;
+   c->next_line = 0;
+   c->begun = false;
+   c->vram(vram);
+   if (hdma || dma)
+      c->ram(ram);
+}
+
+static void finish_frame(Core* c)
+{
    c->flags = c->flags * 31 + c->read(0x213e);
    c->end_frame();
+}
+
+static void draw_frame(Core* c)
+{
+   int i;
+
+   start_frame(c);
+   for (i = 0; i < op_count; i++)
+      play(c, &ops[i]);
+   finish_frame(c);
+}
+
+/* Both cores side by side, to find what makes their registers different */
+static void trace_frame(void)
+{
+   static const char* const names[] = {"write", "line", "read", "write", "DMA"};
+   int i, k;
+
+   start_frame(&core[0]);
+   start_frame(&core[1]);
+   for (i = 0; i < op_count; i++)
+   {
+      size_t size[2];
+      const uint8_t* state[2];
+
+      for (k = 0; k < 2; k++)
+      {
+         play(&core[k], &ops[i]);
+         state[k] = core[k].state(&size[k]);
+      }
+      if (size[0] != size[1] || memcmp(state[0], state[1], size[0]))
+      {
+         printf("different after operation %d, line %d:", i, core[0].next_line);
+         for (k = i < 14 ? 0 : i - 14; k <= i; k++)
+            printf(" %s %04x %02x;", names[ops[k].op], ops[k].address, ops[k].value);
+         printf("\n");
+         break;
+      }
+   }
+   for (; i < op_count - 1; i++)
+      for (k = 0; k < 2; k++)
+         play(&core[k], &ops[i + 1]);
+   finish_frame(&core[0]);
+   finish_frame(&core[1]);
 }
 
 /* the register writes of a frame, by line, without the colours and sprites */
@@ -685,7 +846,7 @@ static bool compare(uint32_t number, bool quiet)
       if (size[0] != size[1] || at < size[0])
       {
          if (!quiet)
-            printf("case %u (mode %d%s): the registers are different in the end, at %u: %02x, not %02x\n", number, mode, hdma ? ", H-DMA" : "",
+            printf("case %u (mode %d%s): the registers are different in the end, at %u: %02x, not %02x\n", number, mode, hdma && dma ? ", H-DMA, DMA" : hdma ? ", H-DMA" : dma ? ", DMA" : "",
                    (unsigned) at, a[at], b[at]);
          return false;
       }
@@ -719,6 +880,7 @@ static void load(Core* c, const char* file)
    *(void**) &c->read = find(so, file, "rt_read");
    *(void**) &c->cpu_write = find(so, file, "rt_cpu_write");
    *(void**) &c->ram = find(so, file, "rt_ram");
+   *(void**) &c->dma = find(so, file, "rt_dma");
    *(void**) &c->start_hdma = find(so, file, "rt_start_hdma");
    *(void**) &c->hdma = find(so, file, "rt_hdma");
    *(void**) &c->state = find(so, file, "rt_state");
@@ -746,12 +908,12 @@ int main(int argc, char** argv)
 {
    uint32_t seed = 1, cases = 3000, n, failed = 0;
    int only_mode = -1, i, modes[8] = { 0 };
-   bool keep_going = false, quiet = false, timed = false, dump = false;
+   bool keep_going = false, quiet = false, timed = false, dump = false, trace = false;
    int fill[2] = { -1, -1 };
 
    if (argc < 3)
    {
-      fprintf(stderr, "usage: rendertest NEW.so REF.so [--seed N] [--cases N] [--mode N] [--keep-going] [--quiet] [--time] [--dump]\n");
+      fprintf(stderr, "usage: rendertest NEW.so REF.so [--seed N] [--cases N] [--mode N] [--keep-going] [--quiet] [--time] [--dump] [--trace]\n");
       return 2;
    }
    for (i = 3; i < argc; i++)
@@ -770,6 +932,8 @@ int main(int argc, char** argv)
          timed = true;
       else if (!strcmp(argv[i], "--dump"))
          dump = true;
+      else if (!strcmp(argv[i], "--trace"))
+         trace = true;
       else if (!strcmp(argv[i], "--fill") && i + 2 < argc)
       {
          fill[0] = (int) strtol(argv[++i], NULL, 0);
@@ -789,7 +953,9 @@ int main(int argc, char** argv)
       int k, r;
       make_frame(seed + n, only_mode);
       modes[mode]++;
-      for (k = 0; k < 2; k++)
+      if (trace)
+         trace_frame();
+      for (k = trace ? 2 : 0; k < 2; k++)
       {
          double t = now();
          if (fill[k] >= 0)

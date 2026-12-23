@@ -92,6 +92,14 @@ static INLINE int32_t _isqrt(int32_t val)
 
    return root;
 }
+/* A loop that sets or copies a few bytes, with this in it, doesn't become a
+ * call of memset() or memcpy(), which only pay for more than that. */
+#ifdef __GNUC__
+#define STAY_A_LOOP() __asm__ volatile("")
+#else
+#define STAY_A_LOOP() ((void) 0)
+#endif
+
 /* NEW_LINE(p): the 32 bytes at p, which begin on a line of the data cache, are
  * all about to be written, so there is no need to read them from memory first.
  * Filling a picture takes a third of the time then. The line has anything in

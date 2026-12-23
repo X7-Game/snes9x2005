@@ -17,6 +17,233 @@ extern int32_t HDMA_ModeByteCounts [8];
 extern uint8_t* HDMAMemPointers [8];
 extern uint8_t* HDMABasePointers [8];
 
+/*
+ * Most of what games copy goes to the video memory, the sprites, the palette or
+ * the RAM, from the lowest address up. These do that in larger pieces than a
+ * byte at a time, with the same result. They return how many bytes they have
+ * done: S9xDoDMA() does the others in its own way.
+ */
+#ifdef __GNUC__
+typedef struct { uint32_t v; } __attribute__((packed, may_alias)) any_word;
+#define SAME_4(a, b) (((const any_word*) (a))->v == ((const any_word*) (b))->v)
+#else
+#define SAME_4(a, b) (!memcmp(a, b, 4))
+#endif
+
+static INLINE void clear_bytes(uint8_t* p, uint32_t n)
+{
+   if (n > 32)
+      memset(p, 0, n);
+   else
+   {
+      do
+      {
+         *p++ = 0;
+         STAY_A_LOOP();
+      } while (--n);
+   }
+}
+
+/* Tiles with new data have to be converted again */
+static void forget_tiles(uint32_t address, uint32_t bytes)
+{
+   const uint32_t last = address + bytes - 1;
+
+   clear_bytes(&IPPU.TileCached [TILE_2BIT][address >> 4], (last >> 4) - (address >> 4) + 1);
+   clear_bytes(&IPPU.TileCached [TILE_4BIT][address >> 5], (last >> 5) - (address >> 5) + 1);
+   clear_bytes(&IPPU.TileCached [TILE_8BIT][address >> 6], (last >> 6) - (address >> 6) + 1);
+}
+
+/* $2118 and $2119 by turns */
+static uint32_t copy_to_vram(const uint8_t* from, uint32_t count)
+{
+   uint8_t* const vram = Memory.VRAM;
+   const uint32_t increment = PPU.VMA.Increment;
+   uint32_t to = PPU.VMA.Address;
+   uint32_t left = count & ~1u;
+
+   if (!PPU.VMA.High || PPU.VMA.FullGraphicCount || !left)
+      return 0;
+   IPPU.FirstVRAMRead = true;
+   if (increment == 1)
+   {
+      do
+      {
+         const uint32_t address = (to << 1) & 0xffff;
+         const uint32_t n = left < 0x10000 - address ? left : 0x10000 - address;
+
+         memcpy(vram + address, from, n);
+         forget_tiles(address, n);
+         from += n;
+         to += n >> 1;
+         left -= n;
+      } while (left);
+   }
+   else
+   {
+      uint8_t* const tiles2 = IPPU.TileCached [TILE_2BIT];
+      uint8_t* const tiles4 = IPPU.TileCached [TILE_4BIT];
+      uint8_t* const tiles8 = IPPU.TileCached [TILE_8BIT];
+
+      do
+      {
+         const uint32_t address = (to << 1) & 0xffff;
+
+         vram [address] = from [0];
+         vram [address + 1] = from [1];
+         tiles2 [address >> 4] = 0;
+         tiles4 [address >> 5] = 0;
+         tiles8 [address >> 6] = 0;
+         from += 2;
+         to += increment;
+         left -= 2;
+      } while (left);
+   }
+   PPU.VMA.Address = (uint16_t) to;
+   return count & ~1u;
+}
+
+/* $2104, if it is all 544 bytes from the first one on: that is what games do
+ * on every frame. Few sprites are different from the last time. */
+static uint32_t copy_to_oam(const uint8_t* from, uint32_t count)
+{
+   bool changed = false;
+   uint32_t i;
+
+   if (count != 512 + 32 || PPU.OAMAddr || (PPU.OAMFlip & 1))
+      return 0;
+   if (PPU.OAMPriorityRotation)
+   {
+      /* The first sprite changes on the way: see that no line needs it */
+      if (IPPU.PreviousLine != IPPU.CurrentLine)
+         return 0;
+   }
+
+   for (i = 0; i < 128; i++)
+   {
+      const uint8_t* const now = from + i * 4;
+      uint8_t* const before = PPU.OAMData + i * 4;
+      SOBJ* obj;
+
+      if (SAME_4(now, before))
+         continue;
+      if (!changed)
+      {
+         FLUSH_REDRAW();
+         changed = true;
+      }
+      obj = &PPU.OBJ [i];
+      if (now [0] != before [0] || now [1] != before [1])
+      {
+         obj->HPos = (obj->HPos & 0xFF00) | now [0];
+         obj->VPos = now [1];
+      }
+      if (now [2] != before [2] || now [3] != before [3])
+      {
+         obj->Name = now [2] | (now [3] & 1) << 8;
+         obj->Palette = (now [3] >> 1) & 7;
+         obj->Priority = (now [3] >> 4) & 3;
+         obj->HFlip = (now [3] >> 6) & 1;
+         obj->VFlip = (now [3] >> 7) & 1;
+      }
+      memcpy(before, now, 4);
+   }
+   for (i = 512; i < 512 + 32; i++)
+   {
+      const uint8_t byte = from [i];
+      SOBJ* obj;
+
+      if (!(i & 3) && SAME_4(from + i, PPU.OAMData + i))
+      {
+         i += 3;
+         continue;
+      }
+      if (byte == PPU.OAMData [i])
+         continue;
+      if (!changed)
+      {
+         FLUSH_REDRAW();
+         changed = true;
+      }
+      PPU.OAMData [i] = byte;
+      /* X position high bit, and sprite size (x4) */
+      obj = &PPU.OBJ [(i & 0x1f) * 4];
+      obj->HPos = (obj->HPos & 0xFF) | SignExtend [(byte >> 0) & 1];
+      obj++->Size = byte & 2;
+      obj->HPos = (obj->HPos & 0xFF) | SignExtend [(byte >> 2) & 1];
+      obj++->Size = byte & 8;
+      obj->HPos = (obj->HPos & 0xFF) | SignExtend [(byte >> 4) & 1];
+      obj++->Size = byte & 32;
+      obj->HPos = (obj->HPos & 0xFF) | SignExtend [(byte >> 6) & 1];
+      obj->Size = byte & 128;
+   }
+
+   PPU.OAMWriteRegister = from [510] | from [511] << 8;
+   PPU.OAMAddr = 0x110;
+   if (PPU.OAMPriorityRotation)
+   {
+      PPU.FirstSprite = 8;
+      changed = true;
+   }
+   if (changed)
+      IPPU.OBJChanged = true;
+   Memory.FillRAM [0x2104] = from [543];
+   return count;
+}
+
+/* $2122, whole colours */
+static uint32_t copy_to_palette(const uint8_t* from, uint32_t count)
+{
+   uint32_t i;
+
+   if (PPU.CGFLIP)
+      return 0;
+   for (i = 0; i + 1 < count; i += 2)
+   {
+      const uint32_t colour = from [i] | (from [i + 1] & 0x7f) << 8;
+
+      if (PPU.CGDATA [PPU.CGADD] != colour)
+      {
+         PPU.CGDATA [PPU.CGADD] = colour;
+         CHANGE_COLOUR();
+      }
+      PPU.CGADD++;
+   }
+   return i;
+}
+
+/* $2180 */
+static uint32_t copy_to_ram(const uint8_t* from, uint32_t count)
+{
+   uint8_t* const to = Memory.RAM + PPU.WRAM;
+
+   if (PPU.WRAM + count > 0x20000 || (from < to + count && to < from + count))
+      return 0;
+   memcpy(to, from, count);
+   PPU.WRAM = (PPU.WRAM + count) & 0x1FFFF;
+   Memory.FillRAM [0x2180] = from [count - 1];
+   return count;
+}
+
+static uint32_t copy_at_once(uint32_t mode, uint32_t reg, const uint8_t* base, uint32_t p, uint32_t count)
+{
+   /* The source starts again at the end of its bank. And what the registers
+    * were set to could itself be the source. */
+   if (p + count > 0x10000 || base == Memory.FillRAM)
+      return 0;
+   if (reg == 0x18)
+      return (mode & 3) == 1 ? copy_to_vram(base + p, count) : 0;
+   if (mode & 1 || mode == 4)
+      return 0;
+   if (reg == 0x04)
+      return copy_to_oam(base + p, count);
+   if (reg == 0x22)
+      return copy_to_palette(base + p, count);
+   if (reg == 0x80)
+      return copy_to_ram(base + p, count);
+   return 0;
+}
+
 /**********************************************************************************************/
 /* S9xDoDMA()                                                                                 */
 /* This function preforms the general dma transfer                                            */
@@ -253,7 +480,19 @@ void S9xDoDMA(uint8_t Channel)
       else if (inc < 0)
          d->AAddress -= count;
 
-      if (d->TransferMode == 0 || d->TransferMode == 2 || d->TransferMode == 6)
+      if (inc > 0)
+      {
+         const uint32_t done = copy_at_once(d->TransferMode, d->BAddress, base, p, count);
+
+         p += done;
+         count -= done;
+      }
+
+      if (!count)
+      {
+         /* that was all of it */
+      }
+      else if (d->TransferMode == 0 || d->TransferMode == 2 || d->TransferMode == 6)
       {
          switch (d->BAddress)
          {
