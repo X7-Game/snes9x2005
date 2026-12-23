@@ -92,4 +92,18 @@ static INLINE int32_t _isqrt(int32_t val)
 
    return root;
 }
+/* NEW_LINE(p): the 32 bytes at p, which begin on a line of the data cache, are
+ * all about to be written, so there is no need to read them from memory first.
+ * Filling a picture takes a third of the time then. The line has anything in
+ * it afterwards. As this would wipe out more than 32 bytes on a CPU with longer
+ * lines, it is only for the one that it was tried on. TEST_NEW_LINES is for the
+ * tests, on any CPU: it puts rubbish there. */
+#if defined(TEST_NEW_LINES)
+#define NEW_LINE(p) memset((void*) (p), 0x5a, 32)
+#elif defined(_MIPS_TUNE_74KC) || defined(_MIPS_TUNE_74KF) || defined(_MIPS_TUNE_74KF2_1) || defined(_MIPS_TUNE_74KF1_1) || defined(_MIPS_TUNE_74KF3_2)
+#define NEW_LINE(p) __asm__ volatile("pref 30, 0(%0)" : : "r" (p) : "memory")
+#else
+#define NEW_LINE(p) ((void) 0)
+#endif
+
 #endif

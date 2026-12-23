@@ -817,56 +817,158 @@ static void MixStereo(int32_t sample_count)
    }
 }
 
-/* What comes out of the echo's filter. "history" has the last 16 samples of
- * both sides, twice, so that they're in one piece for each place in it. */
-SOUND_INLINE int32_t FilterEcho(int32_t* history, int32_t E)
-{
-   int32_t* h = history + 16 + (Z++ & 15);
+/* The echo's buffer goes round in up to 60 KB, so what the mixer needs of it
+ * is never in the data cache */
+#if defined(__GNUC__)
+#define MIX_PREFETCH(p) __builtin_prefetch(p, 1, 0)
+#else
+#define MIX_PREFETCH(p) ((void) 0)
+#endif
 
-   h[0] = h[-16] = E;
-   E = h[  0] * FilterTaps [0] + h[ -2] * FilterTaps [1] + h[ -4] * FilterTaps [2] + h[ -6] * FilterTaps [3] +
-       h[ -8] * FilterTaps [4] + h[-10] * FilterTaps [5] + h[-12] * FilterTaps [6] + h[-14] * FilterTaps [7];
-   return Divide(E, 7);
+/* The samples of both sides, divided by 128 (towards 0) and clipped to 16 bits */
+#ifdef __mips_dsp
+SOUND_INLINE int32_t MixDivideClip(int32_t v)
+{
+   return __builtin_mips_shll_s_w(v + (int32_t) ((uint32_t) (v >> 31) >> 25), 9);
 }
 
-/* 16-bit stereo sound with the echo */
-SOUND_INLINE void MixEcho(int16_t* buffer, int32_t sample_count, const bool filter)
+SOUND_INLINE void MixOutput(int16_t* buffer, int32_t L, int32_t R)
+{
+   typedef int32_t __attribute__((may_alias)) pair_t;
+   *(pair_t*) buffer = (int32_t) __builtin_mips_precrq_ph_w(MixDivideClip(R), MixDivideClip(L));
+}
+#else
+SOUND_INLINE void MixOutput(int16_t* buffer, int32_t L, int32_t R)
+{
+   L = Divide(L, 7);
+   R = Divide(R, 7);
+   CLIP16(L);
+   CLIP16(R);
+   buffer [0] = L;
+   buffer [1] = R;
+}
+#endif
+
+/* The sound is made a part at a time: at most this many samples */
+#define MIX_PART 64
+
+/* Get the data cache ready for "count" samples from "buffer" on, where more
+ * will follow up to "end" */
+SOUND_INLINE void NewOutput(int16_t* buffer, int32_t count, const int16_t* end)
+{
+   uint8_t* p = (uint8_t*) (((uintptr_t) buffer + 31) & ~(uintptr_t) 31);
+
+   for (; p < (uint8_t*) (buffer + count) && p + 32 <= (const uint8_t*) end; p += 32)
+      NEW_LINE(p);
+}
+
+/* What comes out of the echo's filter: from "in" on, the last 16 samples of
+ * both sides, and then "count" new ones from "echo" are added to them */
+#ifdef __mips_dsp
+#define FILTER_SUM            long long
+#define FILTER_FIRST(a, b)    __builtin_mips_mult(a, b)
+#define FILTER_ADD(sum, a, b) __builtin_mips_madd(sum, a, b)
+/* Loads cost nothing next to the multiplications. Keeping what they load in
+ * registers for later rounds, as the compiler would, does. */
+#define FILTER_LOAD_AGAIN()   __asm__ volatile("" : : : "memory")
+#else
+#define FILTER_SUM            int32_t
+#define FILTER_FIRST(a, b)    ((a) * (b))
+#define FILTER_ADD(sum, a, b) ((sum) + (a) * (b))
+#define FILTER_LOAD_AGAIN()   ((void) 0)
+#endif
+
+static void FilterEcho(int32_t* out, int32_t* in, const int32_t* echo, int32_t count)
+{
+   const int32_t t0 = FilterTaps [0], t1 = FilterTaps [1], t2 = FilterTaps [2], t3 = FilterTaps [3];
+   const int32_t t4 = FilterTaps [4], t5 = FilterTaps [5], t6 = FilterTaps [6], t7 = FilterTaps [7];
+   const int32_t* end = out + count;
+
+   do
+   {
+      const int32_t E = *echo++;
+      FILTER_SUM    sum = FILTER_FIRST(E, t0);
+
+      in [16] = E;
+      sum = FILTER_ADD(sum, in [14], t1);
+      sum = FILTER_ADD(sum, in [12], t2);
+      sum = FILTER_ADD(sum, in [10], t3);
+      sum = FILTER_ADD(sum, in [ 8], t4);
+      sum = FILTER_ADD(sum, in [ 6], t5);
+      sum = FILTER_ADD(sum, in [ 4], t6);
+      sum = FILTER_ADD(sum, in [ 2], t7);
+      *out = Divide((int32_t) sum, 7);
+      in++;
+      FILTER_LOAD_AGAIN();
+   } while (++out != end);
+}
+
+/* 16-bit stereo sound with the echo. The echo's buffer always has room for both
+ * sides: its size is even, except for the 1 from S9xResetSound(), which leaves
+ * the echo off. */
+static void MixEcho(int16_t* buffer, int32_t sample_count, const bool filter)
 {
    const int32_t feedback = SoundData.echo_feedback;
    const int32_t size = SoundData.echo_buffer_size;
-   int32_t       ptr = SoundData.echo_ptr;
-   int32_t       volume [2], echo_volume [2];
-   int32_t       history [32];
-   int32_t       I, J;
+   const int32_t volumeL = SoundData.master_volume [0], volumeR = SoundData.master_volume [1];
+   const int32_t echo_volumeL = SoundData.echo_volume [0], echo_volumeR = SoundData.echo_volume [1];
+   const int32_t* mix = MixBuffer;
+   const int32_t* add = EchoBuffer;
+   int32_t       ptr = SoundData.echo_ptr & ~1;
+   int32_t       in [16 + MIX_PART], out [MIX_PART];
+   int32_t       J;
 
-   for (J = 0; J < 2; J++)
-   {
-      volume [J] = SoundData.master_volume [J];
-      echo_volume [J] = SoundData.echo_volume [J];
-   }
    if (filter)
       for (J = 0; J < 16; J++)
-         history [J] = history [J + 16] = Loop [J];
+         in [J] = Loop [(Z + J) & 15];
 
-   for (J = 0; J < sample_count; J++)
+   while (sample_count > 0)
    {
-      int32_t E = Echo [ptr];
+      int32_t        count = size - ptr;
+      int32_t*       echo = Echo + ptr;
+      const int32_t* E = echo;
+      const int32_t* end;
 
+      if (count > sample_count)
+         count = sample_count;
+      if (count > MIX_PART)
+         count = MIX_PART;
+      NewOutput(buffer, count, buffer + sample_count);
       if (filter)
-         E = FilterEcho(history, E);
-      Echo [ptr++] = Divide(E * feedback, 7) + EchoBuffer [J];
+      {
+         FilterEcho(out, in, echo, count);
+         for (J = 0; J < 16; J++)
+            in [J] = in [count + J];
+         Z += count;
+         E = out;
+      }
+
+      end = E + count;
+      do
+      {
+         const int32_t L = E [0], R = E [1];
+
+         echo [0] = Divide(L * feedback, 7) + add [0];
+         echo [1] = Divide(R * feedback, 7) + add [1];
+         MixOutput(buffer, mix [0] * volumeL + L * echo_volumeL, mix [1] * volumeR + R * echo_volumeR);
+         MIX_PREFETCH(echo + MIX_PART);
+         E += 2;
+         echo += 2;
+         add += 2;
+         mix += 2;
+         buffer += 2;
+      } while (E < end);
+
+      sample_count -= count;
+      ptr += count;
       if (ptr >= size)
          ptr = 0;
-
-      I = Divide(MixBuffer [J] * volume [J & 1] + E * echo_volume [J & 1], 7);
-      CLIP16(I);
-      buffer [J] = I;
    }
 
    SoundData.echo_ptr = ptr;
    if (filter)
       for (J = 0; J < 16; J++)
-         Loop [J] = history [J];
+         Loop [(Z + J) & 15] = in [J];
 }
 
 void S9xMixSamples(int16_t* buffer, int32_t sample_count)
@@ -877,24 +979,23 @@ void S9xMixSamples(int16_t* buffer, int32_t sample_count)
    MixStereo(sample_count);
 
    /* Mix and convert waveforms */
-   if (SoundData.echo_enable && SoundData.echo_buffer_size)
-   {
-      if (FilterTapDefinitionBitfield == 0)
-         MixEcho(buffer, sample_count, false);
-      else
-         MixEcho(buffer, sample_count, true);
-   }
+   if (SoundData.echo_enable && SoundData.echo_buffer_size > 1)
+      MixEcho(buffer, sample_count, FilterTapDefinitionBitfield != 0);
    else
    {
-      /* 16-bit mono or stereo sound, no echo */
-      const int32_t volume [2] = { SoundData.master_volume [0], SoundData.master_volume [1] };
-      int32_t       I, J;
+      /* 16-bit stereo sound, no echo */
+      const int32_t  volumeL = SoundData.master_volume [0], volumeR = SoundData.master_volume [1];
+      const int32_t* mix = MixBuffer;
 
-      for (J = 0; J < sample_count; J++)
+      while (sample_count > 0)
       {
-         I = Divide(MixBuffer [J] * volume [J & 1], 7);
-         CLIP16(I);
-         buffer [J] = I;
+         const int32_t  count = sample_count < MIX_PART ? sample_count : MIX_PART;
+         const int32_t* end = mix + count;
+
+         NewOutput(buffer, count, buffer + sample_count);
+         for (; mix < end; mix += 2, buffer += 2)
+            MixOutput(buffer, mix [0] * volumeL, mix [1] * volumeR);
+         sample_count -= count;
       }
    }
 }
