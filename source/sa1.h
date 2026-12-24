@@ -44,8 +44,8 @@ typedef struct
    uint32_t      WaitCounter;
    uint8_t*      WaitByteAddress1;
    uint8_t*      WaitByteAddress2;
-   uint8_t*      Map      [MEMMAP_NUM_BLOCKS];
-   uint8_t*      WriteMap [MEMMAP_NUM_BLOCKS];
+   uint8_t**     Map;      /* these two are like those in Memory. In a save */
+   uint8_t**     WriteMap; /* state all of each map is here: see libretro.c */
    int16_t       op1;
    int16_t       op2;
    int           arithmetic_op; /* For savestate compatibility can't change to int32_t */

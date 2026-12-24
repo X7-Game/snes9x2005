@@ -107,6 +107,31 @@ static INLINE int32_t _isqrt(int32_t val)
 #define PREFETCH(p) ((void) 0)
 #endif
 
+/* Where a variable is in memory.
+ *
+ * The R36SX's CPU knows where 32 pieces of memory are, 32 KB each. For any other
+ * it has to look into a table first, and that takes as long as two cache misses.
+ * A frame needs the code, the game's memory, the picture and the stack, so there
+ * aren't many pieces left for the emulator's own variables.
+ *
+ * HOT and HOT_TABLE are for what is used all through a frame, without and with a
+ * value to begin with: the linker puts these two sections behind the addresses
+ * that all code needs (.got), and behind each other. OWN_PIECE is for a large
+ * table, so that it doesn't begin at the end of one piece. */
+#ifdef __GNUC__
+#define PIECE_OF_MEMORY 32768
+#define OWN_PIECE __attribute__((aligned(PIECE_OF_MEMORY)))
+#else
+#define OWN_PIECE
+#endif
+#if defined(__GNUC__) && defined(__ELF__) && defined(__mips__)
+#define HOT __attribute__((section(".sbss.hot")))
+#define HOT_TABLE __attribute__((section(".sdata.hot")))
+#else
+#define HOT
+#define HOT_TABLE
+#endif
+
 /* NEW_LINE(p): the 32 bytes at p, which begin on a line of the data cache, are
  * all about to be written, so there is no need to read them from memory first.
  * Filling a picture takes a third of the time then. The line has anything in

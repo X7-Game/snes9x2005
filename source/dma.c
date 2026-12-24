@@ -874,7 +874,7 @@ enum
    PALETTE_ENTRY           /* and both, with twice the same for $2121 */
 };
 
-static uint8_t channel_kinds[8][256];
+static uint8_t channel_kinds[8][256] HOT;
 
 static uint32_t find_channel_kind(uint32_t mode, uint32_t reg)
 {
@@ -1070,9 +1070,7 @@ bool S9xHDMAShares(void)
       if (!p->LineCount || !HDMAMemPointers [d])
       {
          /* It reads its table, and the data that may be behind it */
-         const uint8_t* table = Memory.Map [(p->ABank << 4) + (p->Address >> MEMMAP_SHIFT)];
-
-         if (p->HDMAIndirectAddressing || table < (uint8_t*) MAP_LAST || in_shared_memory(table) ||
+         if (p->HDMAIndirectAddressing || !S9xBlocks [(p->ABank << 4) + (p->Address >> MEMMAP_SHIFT)].plain ||
              (p->Address & 0xfff) > 0xff0)
             return true;
       }

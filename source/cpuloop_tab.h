@@ -47,7 +47,7 @@
    }
 
 /* Bytes of each instruction, with 8-bit immediate operands */
-static const uint8_t length[256] =
+static uint8_t length[256] HOT_TABLE =
 {
    2, 2, 2, 2, 2, 2, 2, 2, 1, 2, 1, 1, 3, 3, 3, 4, 2, 2, 2, 2, 2, 2, 2, 2, 1, 3, 1, 1, 3, 3, 3, 4,
    3, 2, 4, 2, 2, 2, 2, 2, 1, 2, 1, 1, 3, 3, 3, 4, 2, 2, 2, 2, 2, 2, 2, 2, 1, 3, 1, 1, 3, 3, 3, 4,
@@ -73,7 +73,7 @@ enum
    [op + 0x01] = way, [op + 0x03] = way, [op + 0x05] = way, [op + 0x07] = way, [op + 0x0d] = way, \
    [op + 0x0f] = way, [op + 0x11] = way, [op + 0x12] = way, [op + 0x13] = way, [op + 0x15] = way, \
    [op + 0x17] = way, [op + 0x19] = way, [op + 0x1d] = way, [op + 0x1f] = way
-static const uint8_t ways[256] =
+static uint8_t ways[256] HOT_TABLE =
 {
    WAYS(0x00, WAY_ORA), WAYS(0x20, WAY_AND), WAYS(0x40, WAY_EOR), WAYS(0x60, WAY_ADC),
    WAYS(0xa0, WAY_LDA), WAYS(0xc0, WAY_CMP), WAYS(0xe0, WAY_SBC),

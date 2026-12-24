@@ -46,7 +46,7 @@ static const uint8_t lengths[256] =
    2, 8, 4, 5, 3, 4, 3, 6, 2, 4, 5, 3, 4, 3, 4, 3,  2, 8, 4, 5, 4, 5, 5, 6, 3, 4, 5, 4, 2, 2, 4, 3
 };
 
-int32_t S9xAPUStopped;
+int32_t S9xAPUStopped HOT;
 
 /* Where it's not just memory. IAPU.DirectPage is always up to date. */
 
@@ -306,7 +306,7 @@ static void __attribute__((noinline)) write_register(uint32_t address, uint32_t 
  * instruction that begins before that. "start" is the clock now. */
 static void __attribute__((noinline, noclone)) run(SIAPU* const I, uint8_t* const ram, const int32_t start, const int32_t cycles)
 {
-   static void* const tab[256] =
+   static void* tab[256] HOT_TABLE =
    {
       ROW(0), ROW(1), ROW(2), ROW(3), ROW(4), ROW(5), ROW(6), ROW(7),
       ROW(8), ROW(9), ROW(A), ROW(B), ROW(C), ROW(D), ROW(E), ROW(F)
@@ -824,8 +824,8 @@ save:
 
 void S9xAPULoop(int32_t last)
 {
-   static int32_t  cycle = 0;
-   static uint32_t inverse;
+   static int32_t  cycle HOT = 0;
+   static uint32_t inverse HOT;
    int32_t         start = APU.Cycles;
 
    if (unlikely(IAPU.OneCycle != cycle))

@@ -25,64 +25,73 @@
 
 #ifdef CPU_LOOP
 
-typedef struct
+/* What's in a block */
+enum
 {
-   const uint8_t* read;  /* + address = the byte. NULL: not plain memory */
-   uint8_t*       write;
-} SBlock;
+   PLAIN,     /* memory, and if it can't be written to, a write does nothing */
+   REGISTERS, /* the PPU's, and those from $2200 on */
+   WINDOW,    /* the BW-RAM at $6000, but there's no pointer yet */
+   BITMAP,    /* the BW-RAM, but each byte is 2 or 4 bits of it */
+   NOTHING    /* only the old functions know what is on the bus then */
+};
 
-#define WINDOWS 16
+typedef SSA1Loop SLoop;
+#define loop S9xLoops.sa1
 
-typedef struct
-{
-   uint32_t     pb;         /* program bank << 16 */
-   uint32_t     pl;         /* the flags but N, V, Z and C, which are junk here */
-   uint8_t*     pcbase;     /* SA1.PCBase */
-   bool         masked;     /* an interrupt waits for the I flag to clear */
-   uint32_t     watched;    /* bytes that the main CPU's wait loop looks at ... */
-   uintptr_t    watch;      /* ... from here */
-   const SIdle* watching;
-   int32_t      phase;      /* where in the wait loop it fell asleep, */
-   uint32_t     steps;      /* and so many instructions ago */
-   int32_t      windows;
-   uint16_t     window[WINDOWS]; /* blocks of the map in the BW-RAM window */
-   SBlock       map[MEMMAP_NUM_BLOCKS];
-   SIdles       idles;
-} SLoop;
-
-static SLoop loop;
-
-const SIdle* S9xSA1Asleep = NULL;
+const SIdle* S9xSA1Asleep HOT = NULL;
 
 /* While record_idle() runs, the old memory functions call S9xSA1LoopAccess() */
-bool S9xSA1LoopRecording = false;
+bool S9xSA1LoopRecording HOT = false;
 
 /*
  * The window to the BW-RAM is in 256 blocks of SA1.Map, but a game only uses
  * a few of them, and some move it often. So their pointers are only made when
  * they are needed.
  */
-static bool open_window(SLoop* F, uint32_t address)
+static GETS_F bool open_window(SLoop* F, uint32_t address)
 {
    uint32_t  block = address >> 12;
    uintptr_t bank = address & 0xff0000;
 
-   if (SA1.Map[block] != (uint8_t*) MAP_BWRAM || F->map[block].read || F->windows == WINDOWS)
+   if (F->kind[block] != WINDOW || F->windows == OPEN_WINDOWS)
       return false;
    F->window[F->windows++] = block;
-   F->map[block].write = (uint8_t*) ((uintptr_t) SA1.BWRAM - 0x6000 - bank);
-   F->map[block].read = F->map[block].write;
+   F->kind[block] = PLAIN;
+   F->read[block] = F->write[block] = (uint8_t*) ((uintptr_t) SA1.BWRAM - 0x6000 - bank);
    return true;
+}
+
+static uint32_t kind_of(const uint8_t* pointer)
+{
+   if (pointer >= (const uint8_t*) MAP_LAST)
+      return PLAIN;
+   if (pointer == (const uint8_t*) MAP_PPU)
+      return REGISTERS;
+   if (pointer == (const uint8_t*) MAP_BWRAM)
+      return WINDOW;
+   if (pointer == (const uint8_t*) MAP_BWRAM_BITMAP || pointer == (const uint8_t*) MAP_BWRAM_BITMAP2)
+      return BITMAP;
+   return NOTHING;
 }
 
 void S9xSA1WindowChanged()
 {
+   uint32_t kind = kind_of(SA1.Map[6]);
+   uint32_t i;
+
    while (loop.windows > 0)
    {
-      SBlock* block = &loop.map[loop.window[--loop.windows]];
+      uint32_t block = loop.window[--loop.windows];
 
-      block->read = NULL;
-      block->write = NULL;
+      loop.kind[block] = kind;
+      loop.read[block] = loop.write[block] = NULL;
+   }
+   if (loop.window_kind != kind)
+   {
+      /* It shows the BW-RAM as a bitmap now, or not anymore */
+      loop.window_kind = kind;
+      for (i = 0; i < 0x400; i += 0x10)
+         loop.kind[i + 6] = loop.kind[i + 7] = loop.kind[i + 0x806] = loop.kind[i + 0x807] = kind;
    }
    S9xIdleForget(&loop.idles);
 }
@@ -95,11 +104,11 @@ void S9xSA1BlocksChanged(uint32_t first, uint32_t count)
    S9xSA1WindowChanged();
    for (i = first; i < first + count; i++)
    {
-      SBlock*   block = &loop.map[i];
       uintptr_t bank = (uintptr_t) (i >> 4) << 16;
 
-      block->read = SA1.Map[i] >= (uint8_t*) MAP_LAST ? (const uint8_t*) ((uintptr_t) SA1.Map[i] - bank) : NULL;
-      block->write = SA1.WriteMap[i] >= (uint8_t*) MAP_LAST ? (uint8_t*) ((uintptr_t) SA1.WriteMap[i] - bank) : NULL;
+      loop.kind[i] = kind_of(SA1.Map[i]);
+      loop.read[i] = SA1.Map[i] >= (uint8_t*) MAP_LAST ? (const uint8_t*) ((uintptr_t) SA1.Map[i] - bank) : NULL;
+      loop.write[i] = SA1.WriteMap[i] >= (uint8_t*) MAP_LAST ? (uint8_t*) ((uintptr_t) SA1.WriteMap[i] - bank) : NULL;
    }
 }
 
@@ -123,14 +132,14 @@ void S9xSA1Watch(const SIdle* idle)
 }
 
 /* Has the SA-1 done something that wakes the main CPU? */
-static bool noticed(SLoop* F)
+static GETS_F bool noticed(SLoop* F)
 {
    return F->watching && S9xCPULoopEnds(F->watching);
 }
 
 /* After an instruction that did more than to change memory: is there something
  * to look at after this turn? */
-static bool turn_ends(SLoop* F)
+static GETS_F bool turn_ends(SLoop* F)
 {
    bool pending = (SA1.Flags & IRQ_PENDING_FLAG) != 0;
 
@@ -138,27 +147,24 @@ static bool turn_ends(SLoop* F)
    return (pending && !F->masked) || noticed(F);
 }
 
-/* Can load() and store() do this access? Not if there's nothing: only the old
- * functions know what is on the bus then. And a write to $2200 may reset the
- * SA-1. */
-static INLINE bool can_access(uint32_t address)
+/* Can load() and store() do this access? A write to $2200 may reset the SA-1. */
+static INLINE bool can_access(const SLoop* F, uint32_t address)
 {
-   const uint8_t* pointer = SA1.Map[address >> 12];
+   uint32_t kind = F->kind[address >> 12];
 
-   if (pointer == (uint8_t*) MAP_PPU)
+   if (kind == REGISTERS)
       return (address & 0xffff) - 0x2201 < 0x1fd;
-   return pointer == (uint8_t*) MAP_BWRAM_BITMAP || pointer == (uint8_t*) MAP_BWRAM_BITMAP2 ||
-          pointer >= (uint8_t*) MAP_LAST;
+   return kind == PLAIN || kind == BITMAP;
 }
 
 /* What an instruction reads or writes if it isn't plain memory, for run_cpu(),
  * which does the rest of the instruction */
-static uint32_t __attribute__((noinline)) load(uint32_t address, bool wide)
+static uint32_t __attribute__((noinline)) GETS_F load(const SLoop* F, uint32_t address, bool wide)
 {
    uint32_t offset = address & 0xffff;
    uint32_t value;
 
-   if (SA1.Map[address >> 12] != (uint8_t*) MAP_PPU)
+   if (F->kind[address >> 12] != REGISTERS)
       return wide ? S9xSA1GetWord(address) : S9xSA1GetByte(address);
    value = S9xGetSA1(offset);
    if (wide)
@@ -167,11 +173,11 @@ static uint32_t __attribute__((noinline)) load(uint32_t address, bool wide)
 }
 
 /* Returns true if there may be something to look at after this turn */
-static bool __attribute__((noinline)) store(SLoop* F, uint32_t address, uint32_t value, bool wide)
+static bool __attribute__((noinline)) GETS_F store(SLoop* F, uint32_t address, uint32_t value, bool wide)
 {
    uint32_t offset = address & 0xffff;
 
-   if (SA1.WriteMap[address >> 12] == (uint8_t*) MAP_PPU)
+   if (F->kind[address >> 12] == REGISTERS)
    {
       S9xSetSA1(value, offset);
       if (wide)
@@ -192,8 +198,14 @@ void S9xSA1LoopAccess(uint32_t address, int32_t value)
    SIdle*   idle = &loop.idles.idle[loop.idles.free];
    uint32_t block = (address >> MEMMAP_SHIFT) & MEMMAP_MASK;
    uint32_t offset = address & 0xffff;
-   uint8_t* pointer = value < 0 ? SA1.Map[block] : SA1.WriteMap[block];
+   uint8_t* pointer = value < 0 ? (uint8_t*) (uintptr_t) loop.read[block] : loop.write[block];
 
+   if (pointer)
+   {
+      S9xIdlePoll(idle, pointer + (address & 0xffffff), value);
+      return;
+   }
+   pointer = value < 0 ? SA1.Map[block] : SA1.WriteMap[block];
    if (pointer >= (uint8_t*) MAP_LAST)
       S9xIdlePoll(idle, pointer + offset, value);
    else if (pointer == (uint8_t*) MAP_BWRAM)
@@ -203,14 +215,15 @@ void S9xSA1LoopAccess(uint32_t address, int32_t value)
 }
 
 /* Run a round of the loop that the SA-1 is in, which takes less than "rem"
- * instructions. Returns those that are left. "good" is if it's a wait loop. */
-static int32_t record_idle(SLoop* F, int32_t rem, bool* good)
+ * instructions. Returns those that are left. If it's a wait loop, "found" is
+ * where that begins, or else NULL. */
+static int32_t __attribute__((noinline)) GETS_F record_idle(SLoop* F, int32_t rem)
 {
    SIdle*   idle = S9xIdleStart(&F->idles);
    uint32_t flags = SA1.Registers.P.W & (IRQ | Decimal | Emulation);
    uint32_t interrupts = SA1.Flags;
 
-   *good = false;
+   F->idles.found = NULL;
    S9xSA1FixCycles();
    get_state(&idle->state[0]);
    do
@@ -228,7 +241,8 @@ static int32_t record_idle(SLoop* F, int32_t rem, bool* good)
          SState end;
 
          get_state(&end);
-         *good = S9xIdleFinish(&F->idles, &end);
+         if (S9xIdleFinish(&F->idles, &end))
+            F->idles.found = &F->idles.entry[IDLE_INDEX(SA1.PC)];
          return rem;
       }
       get_state(&idle->state[idle->count]);
@@ -280,9 +294,9 @@ static int32_t record_idle(SLoop* F, int32_t rem, bool* good)
 #define LEAVEA(len)   { pc -= (len); goto slow_anywhere; }
 
 #define READING(address) \
-   const uint8_t* p_ = F->map[(address) >> 12].read;
+   const uint8_t* p_ = read[(address) >> 12];
 #define WRITING(address) \
-   uint8_t* p_ = F->map[(address) >> 12].write;
+   uint8_t* p_ = F->write[(address) >> 12];
 /* The last bytes of a word or a pointer may be in another block */
 #define LAST(address, more) (((address) & 0xfff) > 0xfff - (more))
 
@@ -379,7 +393,7 @@ static int32_t record_idle(SLoop* F, int32_t rem, bool* good)
 /* And so can the stack */
 #define PUSH(bytes, len) \
    ea = s; \
-   p_ = F->map[ea >> 12].write; \
+   p_ = F->write[ea >> 12]; \
    if (unlikely(!p_ || (ea & 0xfff) < (bytes))) \
       LEAVE(len) \
    p_ += ea; \
@@ -410,7 +424,7 @@ static int32_t record_idle(SLoop* F, int32_t rem, bool* good)
    }
 #define PULL(bytes, len) \
    ea = s; \
-   p_ = F->map[ea >> 12].read; \
+   p_ = read[ea >> 12]; \
    if (unlikely(!p_ || LAST(ea, bytes))) \
       LEAVE(len) \
    p_ += ea; \
@@ -451,12 +465,14 @@ static int32_t record_idle(SLoop* F, int32_t rem, bool* good)
 #pragma GCC diagnostic ignored "-Wpedantic"
 
 /* Runs so many instructions, but if something happens only until the end of
- * the turn. Returns how many are left. */
-static int32_t __attribute__((noinline, noclone)) run_cpu(SLoop* const F, int32_t rem)
+ * the turn. Returns how many are left. It gets the address of loop.read, as
+ * that's used the most. */
+static int32_t __attribute__((noinline, noclone)) run_cpu(const uint8_t** const read, int32_t rem)
 {
-   static void* const tabs[5][256] = TABLES;
-   static void* const finish8[16] = { FINISH8 };
-   static void* const finish16[16] = { FINISH16 };
+   SLoop* const F = (SLoop*) ((uint8_t*) read - offsetof(SLoop, read));
+   static void* tabs[5][256] HOT_TABLE = TABLES;
+   static void* finish8[16] HOT_TABLE = { FINISH8 };
+   static void* finish16[16] HOT_TABLE = { FINISH16 };
    const uint8_t* pc;
    const uint8_t* start;
    void* const*   tab;
@@ -473,7 +489,7 @@ static int32_t __attribute__((noinline, noclone)) run_cpu(SLoop* const F, int32_
 #define SLOW_START \
    if (open_window(F, ea)) \
       AGAIN \
-   if (unlikely(!can_access(ea))) \
+   if (unlikely(!can_access(F, ea))) \
       goto old;
 #define AGAIN \
    { \
@@ -482,7 +498,7 @@ static int32_t __attribute__((noinline, noclone)) run_cpu(SLoop* const F, int32_
    }
 #define SLOW_PATH
 #define SLOW_LOAD(value, wide) \
-   value = load(ea, wide);
+   value = load(F, ea, wide);
 #define SLOW_STORE(value, wide) \
    if (store(F, ea, value, wide)) \
       LAST_TURN
@@ -566,21 +582,18 @@ int32_t S9xSA1Turns(int32_t turns)
          break;
       else
       {
-         const SIdleEntry* entry;
-         bool              good;
-
-         switch (look_up(&F->idles, &entry))
+         switch (look_up(&F->idles))
          {
          case IDLE_SLEEP:
-            S9xSA1Asleep = entry->idle;
-            F->phase = entry->step;
+            S9xSA1Asleep = F->idles.found->idle;
+            F->phase = F->idles.found->step;
             F->steps = rem;
             return turns;
          case IDLE_RECORD:
-            rem = record_idle(F, rem, &good);
-            if (good)
+            rem = record_idle(F, rem);
+            if (F->idles.found)
             {
-               S9xSA1Asleep = F->idles.entry[IDLE_INDEX(SA1.PC)].idle;
+               S9xSA1Asleep = F->idles.found->idle;
                F->idles.differs = false;
                F->phase = 0;
                F->steps = rem;
@@ -593,7 +606,7 @@ int32_t S9xSA1Turns(int32_t turns)
             {
                int32_t left = rem / 3 * 3;
 
-               rem = left + run_cpu(F, rem - left);
+               rem = left + run_cpu(F->read, rem - left);
                break;
             }
             /* fall through */
@@ -603,10 +616,10 @@ int32_t S9xSA1Turns(int32_t turns)
                /* Look for a wait loop again soon */
                int32_t some = BATCH + rem % 3;
 
-               rem += run_cpu(F, some) - some;
+               rem += run_cpu(F->read, some) - some;
             }
             else
-               rem = run_cpu(F, rem);
+               rem = run_cpu(F->read, rem);
          }
       }
       if (noticed(F))

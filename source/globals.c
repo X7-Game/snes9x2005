@@ -16,73 +16,73 @@
 
 char String[513];
 
-SICPU ICPU;
-SCPUState CPU;
+SICPU ICPU HOT;
+SCPUState CPU HOT;
 
 #ifndef USE_BLARGG_APU
-SAPU APU;
-SIAPU IAPU;
-SSoundData SoundData;
+SAPU APU HOT;
+SIAPU IAPU HOT;
+SSoundData SoundData HOT;
 #endif
 
-SSettings Settings;
-SDSP1 DSP1;
-SSA1 SA1;
+SSettings Settings HOT;
+SDSP1 DSP1 HOT;
+SSA1 SA1 HOT;
 
 SnesModel M1SNES = {1, 3, 2};
 SnesModel M2SNES = {2, 4, 3};
 SnesModel* Model = &M1SNES;
 
-int32_t OpAddress = 0;
+int32_t OpAddress HOT = 0;
 
-CMemory Memory;
+CMemory Memory HOT;
 
-uint8_t OpenBus = 0;
+uint8_t OpenBus HOT = 0;
 
 FxInit_s SuperFX;
 
-SPPU PPU;
-InternalPPU IPPU;
+SPPU PPU HOT;
+InternalPPU IPPU HOT;
 
-SDMA DMA[8];
+SDMA DMA[8] HOT;
 
-uint8_t* HDMAMemPointers [8];
-uint8_t* HDMABasePointers [8];
+uint8_t* HDMAMemPointers [8] HOT;
+uint8_t* HDMABasePointers [8] HOT;
 
-SBG BG;
+SBG BG HOT;
 
-SGFX GFX;
-SLineData LineData[240];
-SLineMatrixData LineMatrixData [240];
+SGFX GFX HOT;
+SLineData LineData[240] HOT;
+SLineMatrixData LineMatrixData [240] HOT;
 
-uint8_t Mode7Depths [2];
-NormalTileRenderer DrawTilePtr = NULL;
-ClippedTileRenderer DrawClippedTilePtr = NULL;
+uint8_t Mode7Depths [2] HOT;
+NormalTileRenderer DrawTilePtr HOT = NULL;
+ClippedTileRenderer DrawClippedTilePtr HOT = NULL;
 NormalTileRenderer DrawHiResTilePtr = NULL;
 ClippedTileRenderer DrawHiResClippedTilePtr = NULL;
-LargePixelRenderer DrawLargePixelPtr = NULL;
-TileRowRenderer DrawTileRowPtr = NULL;
+LargePixelRenderer DrawLargePixelPtr HOT = NULL;
+TileRowRenderer DrawTileRowPtr HOT = NULL;
 
-uint32_t odd_high[4][16];
-uint32_t odd_low[4][16];
-uint32_t even_high[4][16];
-uint32_t even_low[4][16];
+uint32_t odd_high[4][16] HOT;
+uint32_t odd_low[4][16] HOT;
+uint32_t even_high[4][16] HOT;
+uint32_t even_low[4][16] HOT;
 
 SCheatData Cheat;
 
 #ifdef LAGFIX
-bool finishedFrame = false;
+bool finishedFrame HOT = false;
 #endif
 
 #ifndef USE_BLARGG_APU
-SoundStatus so;
+SoundStatus so HOT;
 
 int32_t Echo [24000];
 int32_t MixBuffer [SOUND_BUFFER_SIZE];
 int32_t EchoBuffer [SOUND_BUFFER_SIZE];
-int32_t FilterTaps [8];
-uint32_t Z = 0;
-int32_t Loop [16];
+int32_t FilterTaps [8] HOT;
+uint32_t Z HOT = 0;
+int32_t Loop [16] HOT;
 #endif
 uint16_t SignExtend [2] =
 {

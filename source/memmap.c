@@ -256,23 +256,29 @@ static char* Safe(const char* s)
 /* The big tables begin on a line of the data cache: then a tile in the tile
  * cache is two lines of 32 bytes, and not three, and so is a row of 32 tiles
  * in a tile map. malloc() leaves large blocks 8 bytes into a line. The block's
- * own address is kept in front of the table. */
+ * own address is kept in front of the table. The game's memory begins on one
+ * of the pieces that port.h is about. */
 #define TABLE_ALIGN 64
+#ifdef PIECE_OF_MEMORY
+#define MEMORY_ALIGN PIECE_OF_MEMORY
+#else
+#define MEMORY_ALIGN TABLE_ALIGN
+#endif
 
-static uint8_t* AlignTable(uint8_t* Block)
+static uint8_t* AlignTable(uint8_t* Block, size_t Align)
 {
    uint8_t* Table;
    if (!Block)
       return NULL;
-   Table = Block + TABLE_ALIGN - ((uintptr_t) Block & (TABLE_ALIGN - 1));
+   Table = Block + Align - ((uintptr_t) Block & (Align - 1));
    memcpy(Table - sizeof(Block), &Block, sizeof(Block));
    return Table;
 }
 
 /* Size bytes, all 0 */
-static uint8_t* AllocTable(size_t Size)
+static uint8_t* AllocTable(size_t Size, size_t Align)
 {
-   return AlignTable((uint8_t*) calloc(Size + TABLE_ALIGN, 1));
+   return AlignTable((uint8_t*) calloc(Size + Align, 1), Align);
 }
 
 static void FreeTable(uint8_t* Table)
@@ -288,25 +294,38 @@ static void FreeTable(uint8_t* Table)
 /**********************************************************************************************/
 bool S9xInitMemory(void)
 {
-   Memory.RAM   = AllocTable(0x20000);
-   Memory.SRAM  = AllocTable(0x20000);
-   Memory.VRAM  = AllocTable(0x10000);
-   Memory.BSRAM = AllocTable(0x80000);
+   static uint8_t* Maps [4] [MEMMAP_NUM_BLOCKS];
+   static uint8_t  Tables [3] [MEMMAP_NUM_BLOCKS];
+   static char     Filename [_MAX_PATH];
+
+   Memory.Map         = Maps [0];
+   Memory.WriteMap    = Maps [1];
+   SA1.Map            = Maps [2];
+   SA1.WriteMap       = Maps [3];
+   Memory.MemorySpeed = Tables [0];
+   Memory.BlockIsRAM  = Tables [1];
+   Memory.BlockIsROM  = Tables [2];
+   Memory.ROMFilename = Filename;
+
+   Memory.RAM   = AllocTable(0x20000, MEMORY_ALIGN);
+   Memory.SRAM  = AllocTable(0x20000, MEMORY_ALIGN);
+   Memory.VRAM  = AllocTable(0x10000, MEMORY_ALIGN);
+   Memory.BSRAM = AllocTable(0x80000, TABLE_ALIGN);
    /* Don't bother initializing ROM, we will load a game anyway. */
 #ifdef DS2_DMA
    Memory.ROM   = (uint8_t*) AlignedMalloc(MAX_ROM_SIZE + 0x200 + 0x8000, 32, &PtrAdj.ROM);
 #else
-   Memory.ROM   = AlignTable((uint8_t*) malloc(MAX_ROM_SIZE + 0x200 + 0x8000 + TABLE_ALIGN));
+   Memory.ROM   = AlignTable((uint8_t*) malloc(MAX_ROM_SIZE + 0x200 + 0x8000 + MEMORY_ALIGN), MEMORY_ALIGN);
 #endif
    Memory.FillRAM = NULL;
 
-   IPPU.TileCache [TILE_2BIT] = AllocTable(MAX_2BIT_TILES * 128);
-   IPPU.TileCache [TILE_4BIT] = AllocTable(MAX_4BIT_TILES * 128);
-   IPPU.TileCache [TILE_8BIT] = AllocTable(MAX_8BIT_TILES * 128);
+   IPPU.TileCache [TILE_2BIT] = AllocTable(MAX_2BIT_TILES * 128, TABLE_ALIGN);
+   IPPU.TileCache [TILE_4BIT] = AllocTable(MAX_4BIT_TILES * 128, TABLE_ALIGN);
+   IPPU.TileCache [TILE_8BIT] = AllocTable(MAX_8BIT_TILES * 128, TABLE_ALIGN);
 
-   IPPU.TileCached [TILE_2BIT] = AllocTable(MAX_2BIT_TILES);
-   IPPU.TileCached [TILE_4BIT] = AllocTable(MAX_4BIT_TILES);
-   IPPU.TileCached [TILE_8BIT] = AllocTable(MAX_8BIT_TILES);
+   IPPU.TileCached [TILE_2BIT] = AllocTable(MAX_2BIT_TILES, TABLE_ALIGN);
+   IPPU.TileCached [TILE_4BIT] = AllocTable(MAX_4BIT_TILES, TABLE_ALIGN);
+   IPPU.TileCached [TILE_8BIT] = AllocTable(MAX_8BIT_TILES, TABLE_ALIGN);
 
    if (!Memory.RAM || !Memory.SRAM || !Memory.VRAM || !Memory.ROM || !Memory.BSRAM || !IPPU.TileCache [TILE_2BIT] || !IPPU.TileCache [TILE_4BIT] || !IPPU.TileCache [TILE_8BIT] || !IPPU.TileCached [TILE_2BIT] || !IPPU.TileCached [TILE_4BIT] ||  !IPPU.TileCached [TILE_8BIT])
    {
@@ -1530,7 +1549,7 @@ void WriteProtectROM(void)
    int32_t c;
 
    /* memmove converted: Different mallocs [Neb] */
-   memcpy(Memory.WriteMap, Memory.Map, sizeof(Memory.Map));
+   memcpy(Memory.WriteMap, Memory.Map, MAP_SIZE);
    for (c = 0; c < 0x1000; c++)
       if (Memory.BlockIsROM [c])
          Memory.WriteMap [c] = (uint8_t*) MAP_NONE;
@@ -2130,9 +2149,9 @@ void SA1ROMMap(void)
 
    /* Now copy the map and correct it for the SA1 CPU. */
    /* memmove converted: Different mallocs [Neb] */
-   memcpy((void*) SA1.WriteMap, (void*) Memory.WriteMap, sizeof(Memory.WriteMap));
+   memcpy((void*) SA1.WriteMap, (void*) Memory.WriteMap, MAP_SIZE);
    /* memmove converted: Different mallocs [Neb] */
-   memcpy((void*) SA1.Map, (void*) Memory.Map, sizeof(Memory.Map));
+   memcpy((void*) SA1.Map, (void*) Memory.Map, MAP_SIZE);
 
    /* Banks 00->3f and 80->bf */
    for (c = 0; c < 0x400; c += 16)

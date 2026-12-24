@@ -21,6 +21,7 @@
  * are the same in each round but the first one, and the rest just stays.
  */
 
+#include <stddef.h>
 #include "snes9x.h"
 #include "sa1.h"
 #include "cpuloop.h"
@@ -153,9 +154,75 @@ typedef struct
    int32_t    oldest;
    bool       differs;           /* the CPU fell asleep in another state than */
    SState     start;             /* the loop's: in this one */
+   SState     end;               /* and what it wakes up in then */
+   const SIdleEntry* found;      /* by look_up() */
    SIdleEntry entry[64];         /* by IDLE_INDEX */
    SIdle      idle[IDLE_LOOPS + 1];
 } SIdles;
+
+/* What the SA-1's loop knows. The addresses are what to add to one of the
+ * SA-1's to get to the byte, or NULL if it isn't plain memory. */
+#define OPEN_WINDOWS 16
+typedef struct
+{
+   SIdles         idles;
+   uint32_t       pb;         /* program bank << 16 */
+   uint32_t       pl;         /* the flags but N, V, Z and C, which are junk here */
+   uint8_t*       pcbase;     /* SA1.PCBase */
+   bool           masked;     /* an interrupt waits for the I flag to clear */
+   uint32_t       watched;    /* bytes that the main CPU's wait loop looks at ... */
+   uintptr_t      watch;      /* ... from here */
+   const SIdle*   watching;
+   int32_t        phase;      /* where in the wait loop it fell asleep, */
+   uint32_t       steps;      /* and so many instructions ago */
+   uint32_t       window_kind;             /* what the BW-RAM window's blocks are if */
+   int32_t        windows;                 /* they aren't open. These are: */
+   uint16_t       window[OPEN_WINDOWS];
+   uint8_t*       write[MEMMAP_NUM_BLOCKS];
+   uint8_t        kind[MEMMAP_NUM_BLOCKS]; /* what they are if it isn't plain memory */
+   const uint8_t* read[MEMMAP_NUM_BLOCKS];
+} SSA1Loop;
+
+/* And the main CPU's. From one event to the next there are 1364 clocks at most,
+ * and no instruction takes less than 6. */
+#define LOG_SIZE 512
+typedef struct
+{
+   SIdles   idles;
+   int32_t  limit;      /* rem is what's missing in CPU.Cycles to this */
+   uint32_t pb;         /* program bank << 16 */
+   uint32_t pl;         /* the flags but N, V, Z and C, which are junk here */
+   uint8_t* pcbase;     /* CPU.PCBase */
+   bool     masked;     /* an interrupt waits for the I flag to clear */
+   bool     has_sa1;
+   uint32_t bus;        /* OpenBus is only up to date for the old functions */
+   int32_t* log_end;
+   int32_t* log_apu;    /* the first instruction in the log ... */
+   int32_t* log_sa1;    /* ... the APU or the SA-1 has not caught up with */
+   int32_t  owed;       /* turns that the SA-1 has not had from before the log */
+   const SIdle* sleeping; /* the log is not filled in, */
+   int32_t  sleep_at;   /* but it has this loop's instructions from this one ... */
+   int32_t  sleep_rem;  /* ... and this rem on */
+   int32_t  log[LOG_SIZE] __attribute__((aligned(32))); /* rem at the start of each instruction */
+   SBlock   map[MEMMAP_NUM_BLOCKS] __attribute__((aligned(32)));
+} SCPULoop;
+
+/* Together that's three pieces of memory for the CPU (see port.h). The maps don't
+ * begin at the same place in the 8 KB that each way of the data cache has: their
+ * first lines are used all the time. */
+#define MAP_AT 0x1800
+typedef struct
+{
+   SSA1Loop sa1;
+   uint8_t  unused[PIECE_OF_MEMORY - (sizeof(SSA1Loop) + offsetof(SCPULoop, map) - MAP_AT) % PIECE_OF_MEMORY];
+   SCPULoop cpu;
+} SLoops;
+extern SLoops S9xLoops;
+
+/* For functions that are called with one of them, F. It's in a register, but
+ * GCC sees that it's always the same address and would make each of them get it
+ * from a table. */
+#define GETS_F __attribute__((noclone))
 
 /* What look_up() says */
 #define IDLE_RUN    0            /* no wait loop, or it ends now */
@@ -165,7 +232,7 @@ typedef struct
 /* get_state(), set_state() and same_state(): between an SState and a CPU's
  * structures. REGS has the registers and flags, PTRS the pointers. All three
  * leave out the bus but get_state().
- * look_up(): is the CPU in a wait loop?
+ * look_up(): is the CPU in a wait loop? If so, "found" is where in which one.
  * wake_up(): set the state before the instruction "at" of a loop, so many
  * instructions after the CPU fell asleep in it. */
 #define PACKED_FLAGS(REGS) \
@@ -216,11 +283,11 @@ static bool same_state(const SState* state) \
           state->db == REGS.ShiftedDB && state->pb == REGS.ShiftedPB; \
 } \
  \
-static int32_t look_up(SIdles* idles, const SIdleEntry** found) \
+static int32_t look_up(SIdles* idles) \
 { \
    const SIdleEntry* entry = &idles->entry[IDLE_INDEX(PTRS.PC)]; \
  \
-   *found = entry; \
+   idles->found = entry; \
    if (entry->pc == PTRS.PC) \
    { \
       SIdle* idle = entry->idle; \
@@ -261,14 +328,8 @@ static int32_t look_up(SIdles* idles, const SIdleEntry** found) \
 static void wake_up(SIdles* idles, const SIdle* idle, int32_t at, uint32_t steps) \
 { \
    if (idles->differs) \
-   { \
-      SState state; \
- \
-      S9xIdleState(&state, idle, at, steps, &idles->start); \
-      set_state(&state); \
-   } \
-   else \
-      set_state(&idle->state[at]); \
+      S9xIdleState(&idles->end, idle, at, steps, &idles->start); \
+   set_state(idles->differs ? &idles->end : &idle->state[at]); \
 }
 
 /* cpuloop.c */

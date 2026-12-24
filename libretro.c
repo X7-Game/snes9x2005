@@ -1,5 +1,7 @@
 #include "copyright"
 
+#include <stddef.h>
+
 #include "snes9x.h"
 #include "soundux.h"
 #include "memmap.h"
@@ -32,54 +34,54 @@ void linearFree(void* mem);
 #endif
 
 static retro_log_printf_t log_cb = NULL;
-static retro_video_refresh_t video_cb = NULL;
-static retro_input_poll_t poll_cb = NULL;
-static retro_input_state_t input_cb = NULL;
-static retro_audio_sample_batch_t audio_batch_cb = NULL;
-static retro_environment_t environ_cb = NULL;
+static retro_video_refresh_t video_cb HOT = NULL;
+static retro_input_poll_t poll_cb HOT = NULL;
+static retro_input_state_t input_cb HOT = NULL;
+static retro_audio_sample_batch_t audio_batch_cb HOT = NULL;
+static retro_environment_t environ_cb HOT = NULL;
 struct retro_perf_callback perf_cb;
 
 static bool libretro_supports_option_categories = false;
-static bool libretro_supports_bitmasks = false;
+static bool libretro_supports_bitmasks HOT = false;
 
 char retro_save_directory[PATH_MAX_LENGTH];
 char retro_base_name[PATH_MAX_LENGTH];
-bool overclock_cycles = false;
-bool reduce_sprite_flicker = false;
-int one_c, slow_one_c, two_c;
+bool overclock_cycles HOT = false;
+bool reduce_sprite_flicker HOT = false;
+int one_c HOT, slow_one_c HOT, two_c HOT;
 
 #define VIDEO_REFRESH_RATE_PAL  (SNES_CLOCK_SPEED * 6.0 / (SNES_CYCLES_PER_SCANLINE * SNES_MAX_PAL_VCOUNTER))
 #define VIDEO_REFRESH_RATE_NTSC (SNES_CLOCK_SPEED * 6.0 / (SNES_CYCLES_PER_SCANLINE * SNES_MAX_NTSC_VCOUNTER))
 #define AUDIO_SAMPLE_RATE       32040
 
-static int16_t *audio_out_buffer       = NULL;
+static int16_t *audio_out_buffer HOT = NULL;
 #ifdef USE_BLARGG_APU
-static size_t audio_out_buffer_size    = 0;
-static size_t audio_out_buffer_pos     = 0;
+static size_t audio_out_buffer_size HOT = 0;
+static size_t audio_out_buffer_pos HOT = 0;
 static size_t audio_batch_frames_max   = (1 << 16);
 #else
-static float audio_samples_per_frame   = 0.0f;
-static float audio_samples_accumulator = 0.0f;
+static float audio_samples_per_frame HOT = 0.0f;
+static float audio_samples_accumulator HOT = 0.0f;
 #endif
 
 #ifndef USE_BLARGG_APU
-static bool audio_low_pass_enabled  = false;
+static bool audio_low_pass_enabled HOT = false;
 static int32_t audio_low_pass_range = (60 * 65536) / 100;
 #endif
 
-static unsigned frameskip_type             = 0;
-static unsigned frameskip_threshold        = 0;
-static uint16_t frameskip_counter          = 0;
+static unsigned frameskip_type HOT = 0;
+static unsigned frameskip_threshold HOT = 0;
+static uint16_t frameskip_counter HOT = 0;
 
-static bool retro_audio_buff_active        = false;
-static unsigned retro_audio_buff_occupancy = 0;
-static bool retro_audio_buff_underrun      = false;
+static bool retro_audio_buff_active HOT = false;
+static unsigned retro_audio_buff_occupancy HOT = 0;
+static bool retro_audio_buff_underrun HOT = false;
 /* Maximum number of consecutive frames that
  * can be skipped */
 #define FRAMESKIP_MAX 30
 
 static unsigned retro_audio_latency        = 0;
-static bool update_audio_latency           = false;
+static bool update_audio_latency HOT = false;
 
 #ifdef PERF_TEST
 #define RETRO_PERFORMANCE_INIT(name) \
@@ -841,6 +843,11 @@ void retro_reset(void)
    S9xSoftReset();
 }
 
+/* SA1 in a save state: SA1.Map and SA1.WriteMap were tables in there once */
+#define SA1_FRONT offsetof(SSA1, Map)
+#define SA1_BACK  (sizeof(SA1) - offsetof(SSA1, op1))
+#define SA1_SIZE  (SA1_FRONT + 2 * MAP_SIZE + SA1_BACK)
+
 size_t retro_serialize_size(void)
 {
    return sizeof(CPU) + sizeof(ICPU) + sizeof(PPU) + sizeof(DMA) +
@@ -850,7 +857,7 @@ size_t retro_serialize_size(void)
 #else
           SPC_SAVE_STATE_BLOCK_SIZE +
 #endif
-          sizeof(SA1) + sizeof(s7r) + sizeof(rtc_f9);
+          SA1_SIZE + sizeof(s7r) + sizeof(rtc_f9);
 }
 
 bool retro_serialize(void* data, size_t size)
@@ -899,8 +906,14 @@ bool retro_serialize(void* data, size_t size)
    SA1.Registers.PC = SA1.PC - SA1.PCBase;
    S9xSA1PackStatus();
 
-   memcpy(buffer, &SA1, sizeof(SA1));
-   buffer += sizeof(SA1);
+   memcpy(buffer, &SA1, SA1_FRONT);
+   buffer += SA1_FRONT;
+   memcpy(buffer, SA1.Map, MAP_SIZE);
+   buffer += MAP_SIZE;
+   memcpy(buffer, SA1.WriteMap, MAP_SIZE);
+   buffer += MAP_SIZE;
+   memcpy(buffer, (uint8_t*) &SA1 + sizeof(SA1) - SA1_BACK, SA1_BACK);
+   buffer += SA1_BACK;
    memcpy(buffer, &s7r, sizeof(s7r));
    buffer += sizeof(s7r);
    memcpy(buffer, &rtc_f9, sizeof(rtc_f9));
@@ -958,8 +971,9 @@ bool retro_unserialize(const void* data, size_t size)
    buffer += SPC_SAVE_STATE_BLOCK_SIZE;
 #endif
 
-   memcpy(&sa1_state, buffer, sizeof(sa1_state));
-   buffer += sizeof(sa1_state);
+   memcpy(&sa1_state, buffer, SA1_FRONT);
+   memcpy((uint8_t*) &sa1_state + sizeof(sa1_state) - SA1_BACK, buffer + SA1_SIZE - SA1_BACK, SA1_BACK);
+   buffer += SA1_SIZE;
 
    /* SA1 state must be restored 'by hand' */
    SA1.Flags               = sa1_state.Flags;

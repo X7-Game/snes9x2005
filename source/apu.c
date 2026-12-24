@@ -96,8 +96,8 @@ void S9xResetAPU()
 void S9xSetAPUDSP(uint8_t byte)
 {
    uint8_t reg = IAPU.RAM [0xf2];
-   static uint8_t KeyOn;
-   static uint8_t KeyOnPrev;
+   static uint8_t KeyOn HOT;
+   static uint8_t KeyOnPrev HOT;
    int32_t i;
 
    switch (reg)

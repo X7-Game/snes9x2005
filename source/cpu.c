@@ -25,6 +25,8 @@ void S9xResetSuperFX()
 
 void S9xResetCPU()
 {
+   S9xCPUMapChanged(0, MEMMAP_NUM_BLOCKS); /* S9xGetWord() needs it */
+
    ICPU.Registers.PB = 0;
    ICPU.Registers.PC = S9xGetWord(0xfffc);
    ICPU.Registers.D.W = 0;
@@ -60,7 +62,6 @@ void S9xResetCPU()
    CPU.SRAMModified = false;
    CPU.NMICycleCount = 0;
    CPU.IRQCycleCount = 0;
-   S9xCPUMapChanged(0, MEMMAP_NUM_BLOCKS);
    S9xSetPCBase(ICPU.Registers.PC);
 
    ICPU.S9xOpcodes = S9xOpcodesE1;

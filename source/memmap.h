@@ -108,11 +108,13 @@ typedef struct
    bool     LoROM;
    uint16_t SRAMMask;
    uint8_t  SRAMSize;
-   uint8_t* Map         [MEMMAP_NUM_BLOCKS];
-   uint8_t* WriteMap    [MEMMAP_NUM_BLOCKS];
-   uint8_t  MemorySpeed [MEMMAP_NUM_BLOCKS];
-   uint8_t  BlockIsRAM  [MEMMAP_NUM_BLOCKS];
-   uint8_t  BlockIsROM  [MEMMAP_NUM_BLOCKS];
+   /* MEMMAP_NUM_BLOCKS of each. They are not in here, as they are large and the
+    * rest is used all the time: see port.h. */
+   uint8_t** Map;
+   uint8_t** WriteMap;
+   uint8_t* MemorySpeed;
+   uint8_t* BlockIsRAM;
+   uint8_t* BlockIsROM;
    char     ROMName     [ROM_NAME_LEN];
    char     ROMId       [5];
    char     CompanyId   [3];
@@ -125,13 +127,16 @@ typedef struct
    uint32_t CalculatedChecksum;
    uint32_t ROMChecksum;
    uint32_t ROMComplementChecksum;
-   char     ROMFilename [_MAX_PATH];
+   char*    ROMFilename; /* _MAX_PATH of them */
    uint8_t  ROMRegion;
    uint8_t  ExtendedFormat;
    uint8_t* BSRAM;
 } CMemory;
 
 void ResetSpeedMap(void);
+
+/* The size of Memory.Map and the other maps like it */
+#define MAP_SIZE (MEMMAP_NUM_BLOCKS * sizeof(uint8_t*))
 
 extern CMemory Memory;
 void S9xDeinterleaveMode2(void);

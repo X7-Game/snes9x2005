@@ -121,7 +121,7 @@ DECLARE_ROW_RENDERERS(FixedAdd1_2);
 DECLARE_ROW_RENDERERS(Sub);
 DECLARE_ROW_RENDERERS(Sub1_2);
 DECLARE_ROW_RENDERERS(FixedSub1_2);
-static OBJTileRenderer DrawOBJTilesPtr;
+static OBJTileRenderer DrawOBJTilesPtr HOT;
 #define SET_ROW_RENDERERS(NAME) (DrawTileRowPtr = DrawTileRow16##NAME, DrawOBJTilesPtr = DrawOBJTiles16##NAME)
 #define SET_TILE_ROW_RENDERER(f) DrawTileRowPtr = (f)
 #else
@@ -404,11 +404,11 @@ static struct
    uint8_t  Line;
    uint8_t  Index;
    uint16_t Colour;
-} ColourChange [COLOUR_CHANGES];
-static uint32_t ColourChanges;
-static uint32_t ColoursDone;
-static uint16_t Palettes [UPDATE_SCREEN_BAND][256];
-static uint32_t LastPalette;     /* the band's last one, if it had several */
+} ColourChange [COLOUR_CHANGES] HOT;
+static uint32_t ColourChanges HOT;
+static uint32_t ColoursDone HOT;
+static uint16_t Palettes [UPDATE_SCREEN_BAND][256] HOT;
+static uint32_t LastPalette HOT;   /* the band's last one, if it had several */
 
 /* Colour Index is about to change. The lines so far have the old one. */
 void S9xKeepColours(uint8_t Index, uint16_t Colour)
@@ -519,6 +519,14 @@ void S9xStartScreenRefresh(void)
    if (++IPPU.FrameCount == (uint32_t)Memory.ROMFramesPerSecond)
       IPPU.FrameCount = 0;
 }
+
+/* The sprites on each line, if GFX.OBJLinesReady */
+static struct
+{
+   uint8_t   RTOFlags;  /* on all lines down to this one, from the first that has too many on */
+   int16_t   Tiles;     /* below 0: that many are too many, and not drawn */
+   OBJOnLine OBJ[33];   /* 32 at most, and then one with Sprite = -1 */
+} OBJLines [SNES_HEIGHT_EXTENDED];
 
 /* The flags in $213E for too many sprites or tiles on the lines down to Line */
 static uint8_t GetOBJLinesFlags(uint32_t Line);
@@ -792,7 +800,7 @@ static void SetOBJShapes(void)
  * It so happens that the sprites with H = 2 * W flip as two W * W sprites. */
 #define OBJ_LINE(Shape, line) (((Shape)->Tile & V_FLIP) ? (line) ^ ((Shape)->Width - 1) : (line))
 
-/* GFX.OBJLines, if the same sprite is the first one on all lines */
+/* OBJLines, if the same sprite is the first one on all lines */
 static void SetOBJLines(void)
 {
    uint8_t LineOBJ [SNES_HEIGHT_EXTENDED];
@@ -801,8 +809,8 @@ static void SetOBJLines(void)
    for (Y = 0; Y < SNES_HEIGHT_EXTENDED; Y++)
    {
       LineOBJ [Y] = 0;
-      GFX.OBJLines [Y].RTOFlags = 0;
-      GFX.OBJLines [Y].Tiles = OBJ_TILES_MAX;
+      OBJLines [Y].RTOFlags = 0;
+      OBJLines [Y].Tiles = OBJ_TILES_MAX;
    }
    for (i = 0; i < GFX.OBJCount; i++)
    {
@@ -816,19 +824,19 @@ static void SetOBJLines(void)
             continue;
          if (LineOBJ [Y] >= 32)
          {
-            GFX.OBJLines [Y].RTOFlags |= 0x40;
+            OBJLines [Y].RTOFlags |= 0x40;
             continue;
          }
-         GFX.OBJLines [Y].Tiles -= GFX.OBJVisibleTiles [S];
-         if (GFX.OBJLines [Y].Tiles < 0)
-            GFX.OBJLines [Y].RTOFlags |= 0x80;
-         GFX.OBJLines [Y].OBJ [LineOBJ [Y]].Sprite = S;
-         GFX.OBJLines [Y].OBJ [LineOBJ [Y]].Line = OBJ_LINE(Shape, line);
+         OBJLines [Y].Tiles -= GFX.OBJVisibleTiles [S];
+         if (OBJLines [Y].Tiles < 0)
+            OBJLines [Y].RTOFlags |= 0x80;
+         OBJLines [Y].OBJ [LineOBJ [Y]].Sprite = S;
+         OBJLines [Y].OBJ [LineOBJ [Y]].Line = OBJ_LINE(Shape, line);
          LineOBJ [Y]++;
       }
    }
    for (Y = 0; Y < SNES_HEIGHT_EXTENDED; Y++) /* Add the sentinel */
-      GFX.OBJLines [Y].OBJ [LineOBJ [Y]].Sprite = -1;
+      OBJLines [Y].OBJ [LineOBJ [Y]].Sprite = -1;
 }
 
 /* The same if the first one is OBJFirst + Y on line Y */
@@ -866,8 +874,8 @@ static void SetOBJLinesByLine(void)
    {
       uint32_t j = 0;
 
-      GFX.OBJLines [Y].RTOFlags = 0;
-      GFX.OBJLines [Y].Tiles = OBJ_TILES_MAX;
+      OBJLines [Y].RTOFlags = 0;
+      OBJLines [Y].Tiles = OBJ_TILES_MAX;
       if (AnyOBJOnLine [Y])
       {
          uint8_t FirstSprite = (GFX.OBJFirst + Y) & 0x7F;
@@ -878,19 +886,19 @@ static void SetOBJLinesByLine(void)
             {
                if (j >= 32)
                {
-                  GFX.OBJLines [Y].RTOFlags |= 0x40;
+                  OBJLines [Y].RTOFlags |= 0x40;
                   break;
                }
-               GFX.OBJLines [Y].Tiles -= GFX.OBJVisibleTiles [S];
-               if (GFX.OBJLines [Y].Tiles < 0)
-                  GFX.OBJLines [Y].RTOFlags |= 0x80;
-               GFX.OBJLines [Y].OBJ [j].Sprite = S;
-               GFX.OBJLines [Y].OBJ [j++].Line = OBJOnLine [Y][S] & ~0x80;
+               OBJLines [Y].Tiles -= GFX.OBJVisibleTiles [S];
+               if (OBJLines [Y].Tiles < 0)
+                  OBJLines [Y].RTOFlags |= 0x80;
+               OBJLines [Y].OBJ [j].Sprite = S;
+               OBJLines [Y].OBJ [j++].Line = OBJOnLine [Y][S] & ~0x80;
             }
             S = (S + 1) & 0x7F;
          } while (S != FirstSprite);
       }
-      GFX.OBJLines [Y].OBJ [j].Sprite = -1;
+      OBJLines [Y].OBJ [j].Sprite = -1;
    }
 }
 
@@ -909,13 +917,13 @@ static void PrepareOBJLines(void)
    else
       SetOBJLines();
    for (Y = 1; Y < SNES_HEIGHT_EXTENDED; Y++)
-      GFX.OBJLines [Y].RTOFlags |= GFX.OBJLines [Y - 1].RTOFlags;
+      OBJLines [Y].RTOFlags |= OBJLines [Y - 1].RTOFlags;
 }
 
 static uint8_t GetOBJLinesFlags(uint32_t Line)
 {
    PrepareOBJLines();
-   return GFX.OBJLines [Line].RTOFlags;
+   return OBJLines [Line].RTOFlags;
 }
 
 /* OK, we have three cases here. Either there's no priority, priority is normal
@@ -1173,16 +1181,16 @@ static void DrawOBJSByLine(OBJState* d, bool OnMain, uint32_t Y, uint32_t EndY, 
    for (; Y <= EndY; Y += Lines)
    {
       const OBJOnLine* Next [OBJ_LINES];     /* on each line */
-      int32_t Tiles = GFX.OBJLines [Y].Tiles;
+      int32_t Tiles = OBJLines [Y].Tiles;
 
-      Next [0] = GFX.OBJLines [Y].OBJ;
+      Next [0] = OBJLines [Y].OBJ;
       Lines = 1;
       if (Tiles >= 0)
       {
          Tiles = 1000;
          if (!GFX.OBJFirstByLine)
-            for (; Lines < OBJ_LINES && Y + Lines <= EndY && GFX.OBJLines [Y + Lines].Tiles >= 0; Lines++)
-               Next [Lines] = GFX.OBJLines [Y + Lines].OBJ;
+            for (; Lines < OBJ_LINES && Y + Lines <= EndY && OBJLines [Y + Lines].Tiles >= 0; Lines++)
+               Next [Lines] = OBJLines [Y + Lines].OBJ;
       }
 
       for (;;)
@@ -1712,7 +1720,7 @@ static INLINE uint32_t LinesWithSameOffsets(uint32_t bg, uint32_t Y)
  * screen and on the sub-screen) that these are not the same for on all of its
  * rows: see SetBandWindows. */
 #define ROW_CLIP(y) (GFX.RowClips [(y) % UPDATE_SCREEN_BAND])
-static uint32_t HiddenLayers [2];
+static uint32_t HiddenLayers [2] HOT;
 
 /* The parts of a row that a background is drawn on: Left and Right of
  * window number Clip. False if there is nothing to draw in it. */
@@ -3348,9 +3356,9 @@ static void DrawBGMode7Background16Sub1_2_i(uint8_t* Screen, int32_t bg)
 
 /* IPPU.Clip is right for lines whose windows are at ClipWindow, or for all
  * lines if nothing that is drawn depends on it. */
-static bool     ClipValid;
-static bool     ClipDepends;
-static uint32_t ClipWindow;
+static bool     ClipValid HOT;
+static bool     ClipDepends HOT;
+static uint32_t ClipWindow HOT;
 
 /* Whether the windows' positions make a difference to anything */
 static bool WindowsInUse(void)
@@ -3386,7 +3394,7 @@ static void SetClipWindows(uint32_t Line)
  * there as well. HiddenLayers has a bit for each of the others, which are drawn
  * from the leftmost to the rightmost pixel seen on any line, with HideLayer
  * around that. */
-static ClipData BandClips [UPDATE_SCREEN_BAND] [2];
+static ClipData BandClips [UPDATE_SCREEN_BAND] [2] HOT;
 
 static bool SameClip(const ClipData* a, const ClipData* b, uint32_t Layer)
 {

@@ -24,7 +24,7 @@ extern int32_t Echo [24000];
 extern int32_t MixBuffer [SOUND_BUFFER_SIZE];
 extern int32_t EchoBuffer [SOUND_BUFFER_SIZE];
 extern int32_t FilterTaps [8];
-static uint8_t FilterTapDefinitionBitfield;
+static uint8_t FilterTapDefinitionBitfield HOT;
 /* In the above, bit I is set if FilterTaps[I] is non-zero. */
 extern uint32_t Z;
 extern int32_t Loop [16];
@@ -98,7 +98,7 @@ uint32_t KeyOffERate         [10];
  * break compatibility with existing save
  * states (with little in the way of tangible
  * benefits) */
-static int32_t MixOutputPrev[2];
+static int32_t MixOutputPrev[2] HOT;
 
 static INLINE uint8_t* S9xGetSampleAddress(int32_t sample_number)
 {

@@ -3,6 +3,8 @@
 #ifndef _CPULOOP_H_
 #define _CPULOOP_H_
 
+#include "memmap.h"
+
 /*
  * The main CPU and the SA-1 in one function each: see cpuloop.c and sa1loop.c.
  * They need GCC's labels as values. NO_CPU_LOOP builds the old loops only.
@@ -12,8 +14,27 @@
 
 void S9xCPULoop(void);
 
-/* To be called when entries of Memory.Map, WriteMap, MemorySpeed or
- * BlockIsRAM have changed */
+/* What Memory.Map, WriteMap, MemorySpeed and BlockIsRAM say about 4 KB of the
+ * main CPU's memory */
+typedef struct
+{
+   uint8_t* plain;  /* + address = the byte. NULL: not plain memory */
+   uint8_t  speed;  /* clocks for a byte */
+   uint8_t  kind;   /* what's in both maps if that's no pointer, or below */
+   int8_t   ram;    /* -1 if reading it sets CPU.WaitAddress, or 0 */
+   int8_t   fixed;  /* -1 if it isn't plain memory that can be written to, or 0 */
+} SBlock;
+extern SBlock* S9xBlocks;
+
+/* "kind": else it's below MAP_LAST. The first is anything else. */
+enum
+{
+   KIND_OTHER = MAP_LAST,
+   KIND_SHARED, /* memory that the SA-1 can write to, too, */
+   KIND_WINDOW  /* and a part of it that can be moved: Memory.BWRAM */
+};
+
+/* To be called when entries of those four have changed */
 void S9xCPUMapChanged(uint32_t first, uint32_t count);
 
 /* The same for the SA-1's window to the BW-RAM: MAP_BWRAM in SA1.Map, and

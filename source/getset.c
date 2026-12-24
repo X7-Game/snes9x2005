@@ -4,6 +4,7 @@
 #include "dsp1.h"
 #include "cpuexec.h"
 #include "cpuloop.h"
+#include "cpuidle.h"
 #include "sa1.h"
 #include "spc7110.h"
 #include "obc1.h"
@@ -11,18 +12,77 @@
 
 extern uint8_t OpenBus;
 
+/* What Memory.Map, WriteMap and MemorySpeed have for an address. With the loops
+ * of cpuloop.c, that's in their table as well, but for a few kinds of memory. A
+ * frame uses that table all the time, and these functions are the only others
+ * that would need the large ones: see port.h. */
+#ifdef CPU_LOOP
+#define BLOCK(Address) (&S9xBlocks [((Address) >> MEMMAP_SHIFT) & MEMMAP_MASK])
+#define SPEED(Address) (BLOCK(Address)->speed)
+
+static INLINE uint8_t* GetEither(const SBlock* Block, uint32_t Address, uint8_t** Map)
+{
+   if (Block->kind < MAP_LAST)
+      return (uint8_t*) (uintptr_t) Block->kind;
+   if (Block->kind == KIND_WINDOW)
+      return (uint8_t*) MAP_BWRAM;
+   if (Block->kind == KIND_SHARED)
+      return S9xLoops.sa1.write [(Address >> MEMMAP_SHIFT) & MEMMAP_MASK] + (Address & 0xff0000);
+   return Map [(Address >> MEMMAP_SHIFT) & MEMMAP_MASK];
+}
+
+static INLINE uint8_t* GetMap(uint32_t Address)
+{
+   const SBlock* Block = BLOCK(Address);
+   return Block->plain ? Block->plain + (Address & 0xff0000) : GetEither(Block, Address, Memory.Map);
+}
+
+static INLINE uint8_t* GetWriteMap(uint32_t Address)
+{
+   const SBlock* Block = BLOCK(Address);
+   return !Block->fixed ? Block->plain + (Address & 0xff0000) : GetEither(Block, Address, Memory.WriteMap);
+}
+
+/* Reads and returns "size" bytes if they are plain memory */
+#define GET_PLAIN(value, size) \
+{ \
+   const SBlock* Block = BLOCK(Address); \
+   if (Block->plain) \
+   { \
+      const uint8_t* Pointer = Block->plain + (Address & 0xffffff); \
+      CPU.Cycles += Block->speed * (size); \
+      if (Block->ram) \
+         CPU.WaitAddress = CPU.PCAtOpcodeStart; \
+      return value; \
+   } \
+}
+#else
+#define SPEED(Address) (Memory.MemorySpeed [((Address) >> MEMMAP_SHIFT) & MEMMAP_MASK])
+#define GetMap(Address) (Memory.Map [((Address) >> MEMMAP_SHIFT) & MEMMAP_MASK])
+#define GetWriteMap(Address) (Memory.WriteMap [((Address) >> MEMMAP_SHIFT) & MEMMAP_MASK])
+#define GET_PLAIN(value, size)
+#endif
+#define IS_RAM(Address) (Memory.BlockIsRAM [((Address) >> MEMMAP_SHIFT) & MEMMAP_MASK])
+
+#ifdef FAST_LSB_WORD_ACCESS
+#define WORD_AT(p) (*(const uint16_t*) (p))
+#else
+#define WORD_AT(p) ((p) [0] | ((p) [1] << 8))
+#endif
+
 uint8_t S9xGetByte(uint32_t Address)
 {
-   int32_t block;
-   uint8_t* GetAddress = Memory.Map [block = (Address >> MEMMAP_SHIFT) & MEMMAP_MASK];
+   uint8_t* GetAddress;
 
    CPU_LOOP_ACCESS(Address, -1);
+   GET_PLAIN(*Pointer, 1)
+   GetAddress = GetMap(Address);
    if ((intptr_t) GetAddress != MAP_CPU || !CPU.InDMA)
-      CPU.Cycles += Memory.MemorySpeed [block];
+      CPU.Cycles += SPEED(Address);
 
    if (GetAddress >= (uint8_t*) MAP_LAST)
    {
-      if (Memory.BlockIsRAM [block])
+      if (IS_RAM(Address))
          CPU.WaitAddress = CPU.PCAtOpcodeStart;
       return GetAddress[Address & 0xffff];
    }
@@ -66,7 +126,6 @@ uint8_t S9xGetByte(uint32_t Address)
 
 uint16_t S9xGetWord(uint32_t Address)
 {
-   int32_t block;
    uint8_t* GetAddress;
    if ((Address & 0x0fff) == 0x0fff)
    {
@@ -74,16 +133,16 @@ uint16_t S9xGetWord(uint32_t Address)
       return OpenBus | (S9xGetByte(Address + 1) << 8);
    }
 
-   GetAddress = Memory.Map [block = (Address >> MEMMAP_SHIFT) & MEMMAP_MASK];
-
    CPU_LOOP_ACCESS(Address, -1);
    CPU_LOOP_ACCESS(Address + 1, -1);
+   GET_PLAIN(WORD_AT(Pointer), 2)
+   GetAddress = GetMap(Address);
    if ((intptr_t) GetAddress != MAP_CPU || !CPU.InDMA)
-      CPU.Cycles += (Memory.MemorySpeed [block] << 1);
+      CPU.Cycles += (SPEED(Address) << 1);
 
    if (GetAddress >= (uint8_t*) MAP_LAST)
    {
-      if (Memory.BlockIsRAM [block])
+      if (IS_RAM(Address))
          CPU.WaitAddress = CPU.PCAtOpcodeStart;
 #ifdef FAST_LSB_WORD_ACCESS
       return *(uint16_t*) (GetAddress + (Address & 0xffff));
@@ -139,14 +198,13 @@ uint16_t S9xGetWord(uint32_t Address)
 
 void S9xSetByte(uint8_t Byte, uint32_t Address)
 {
-   int32_t block;
-   uint8_t* SetAddress = Memory.WriteMap [block = ((Address >> MEMMAP_SHIFT) & MEMMAP_MASK)];
+   uint8_t* SetAddress = GetWriteMap(Address);
 
    CPU_LOOP_ACCESS(Address, Byte);
    CPU.WaitAddress = NULL;
 
    if ((intptr_t) SetAddress != MAP_CPU || !CPU.InDMA)
-      CPU.Cycles += Memory.MemorySpeed [block];
+      CPU.Cycles += SPEED(Address);
 
    if (SetAddress >= (uint8_t*) MAP_LAST)
    {
@@ -212,7 +270,6 @@ void S9xSetByte(uint8_t Byte, uint32_t Address)
 
 void S9xSetWord(uint16_t Word, uint32_t Address)
 {
-   int32_t block;
    uint8_t* SetAddress;
 
    if ((Address & 0x0FFF) == 0x0FFF)
@@ -225,10 +282,10 @@ void S9xSetWord(uint16_t Word, uint32_t Address)
    CPU_LOOP_ACCESS(Address, Word & 0xff);
    CPU_LOOP_ACCESS(Address + 1, Word >> 8);
    CPU.WaitAddress = NULL;
-   SetAddress = Memory.WriteMap [block = ((Address >> MEMMAP_SHIFT) & MEMMAP_MASK)];
+   SetAddress = GetWriteMap(Address);
 
    if ((intptr_t) SetAddress != MAP_CPU || !CPU.InDMA)
-      CPU.Cycles += Memory.MemorySpeed [block] << 1;
+      CPU.Cycles += SPEED(Address) << 1;
 
    if (SetAddress >= (uint8_t*) MAP_LAST)
    {
@@ -318,7 +375,7 @@ void S9xSetWord(uint16_t Word, uint32_t Address)
 
 uint8_t* GetBasePointer(uint32_t Address)
 {
-   uint8_t* GetAddress = Memory.Map [(Address >> MEMMAP_SHIFT) & MEMMAP_MASK];
+   uint8_t* GetAddress = GetMap(Address);
    if (GetAddress >= (uint8_t*) MAP_LAST)
       return GetAddress;
    if (Settings.SPC7110 && ((Address & 0x7FFFFF) == 0x4800))
@@ -352,7 +409,7 @@ uint8_t* GetBasePointer(uint32_t Address)
 
 uint8_t* S9xGetMemPointer(uint32_t Address)
 {
-   uint8_t* GetAddress = Memory.Map [(Address >> MEMMAP_SHIFT) & MEMMAP_MASK];
+   uint8_t* GetAddress = GetMap(Address);
    if (GetAddress >= (uint8_t*) MAP_LAST)
       return GetAddress + (Address & 0xffff);
 
@@ -389,9 +446,8 @@ uint8_t* S9xGetMemPointer(uint32_t Address)
 
 void S9xSetPCBase(uint32_t Address)
 {
-   int32_t block;
-   uint8_t* GetAddress = Memory.Map [block = (Address >> MEMMAP_SHIFT) & MEMMAP_MASK];
-   CPU.MemSpeed = Memory.MemorySpeed [block];
+   uint8_t* GetAddress = GetMap(Address);
+   CPU.MemSpeed = SPEED(Address);
    CPU.MemSpeedx2 = CPU.MemSpeed << 1;
 
    if (GetAddress >= (uint8_t*) MAP_LAST)

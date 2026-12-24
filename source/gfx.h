@@ -130,17 +130,11 @@ typedef struct
 
    /* How many lines there are from each one on which have no more sprites and
     * tiles than they can have. Those that have too many, or all if the first
-    * sprite is another one on every line (OBJFirstByLine), are in OBJLines, once
-    * OBJLinesReady is set. */
+    * sprite is another one on every line (OBJFirstByLine), are in gfx.c's
+    * OBJLines, once OBJLinesReady is set. */
    bool        OBJFirstByLine;
    bool        OBJLinesReady;
    uint8_t     OBJGoodLines [SNES_HEIGHT_EXTENDED];
-   struct
-   {
-      uint8_t   RTOFlags;  /* on all lines down to this one, from the first that has too many on */
-      int16_t   Tiles;     /* below 0: that many are too many, and not drawn */
-      OBJOnLine OBJ[33];   /* 32 at most, and then one with Sprite = -1 */
-   } OBJLines [SNES_HEIGHT_EXTENDED];
 
    uint8_t     r212c;
    uint8_t     r212d;
