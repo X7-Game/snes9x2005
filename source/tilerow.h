@@ -865,26 +865,30 @@ TILE_NOINLINE void Mode7StraightRow(uint8_t* p, uint32_t X, uint32_t Y, uint32_t
  * anything. */
 static bool Mode7Outside(const Mode7Line* l, uint8_t* p, int32_t From, int32_t To)
 {
-   uint32_t Pixels [2] = {0, 0};
+   uint32_t p0 = 0, p1 = 0;
    int32_t i;
 
    if (l->Repeat == 3)
    {
       const uint8_t* tile = Mode7Tiles + l->OutsideLine * 8;
-      int32_t at = l->OutsideX + From * l->OutsideStep;
-      for (i = 0; i < 8; i++, at += l->OutsideStep)
-         ((uint8_t*) Pixels)[i] = tile[at & 7];
+      const int32_t step = l->OutsideStep;
+      int32_t at = l->OutsideX + From * step;
+      for (i = 0; i < 4; i++, at += step)
+      {
+         p0 = p0 >> 8 | (uint32_t) tile[at & 7] << 24;
+         p1 = p1 >> 8 | (uint32_t) tile[(at + 4 * step) & 7] << 24;
+      }
    }
    for (i = From; i < To; i += 8)
    {
-      STOREU(p + i, Pixels[0]);
-      STOREU(p + i + 4, Pixels[1]);
+      STOREU(p + i, p0);
+      STOREU(p + i + 4, p1);
    }
-   return Pixels[0] || Pixels[1];
+   return p0 || p1;
 }
 
 /* Which of the pixels have 0 <= At + n * Step < MODE7_SIZE: First to End - 1 */
-static void Mode7Inside(int32_t At, int32_t Step, int32_t* First, int32_t* End)
+TILE_INLINE void Mode7Inside(int32_t At, int32_t Step, int32_t* First, int32_t* End)
 {
    int32_t n;
 

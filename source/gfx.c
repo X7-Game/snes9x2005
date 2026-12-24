@@ -1649,7 +1649,7 @@ static void DrawTileMap(TileMap* Map, uint32_t VOffset, uint32_t HOffset, uint32
       uint32_t LineCount = 8 - StartLine;
       uint32_t Column = HPos >> 3;
       uint32_t Middle = Count;
-      TileSpan Span [4];
+      static TileSpan Span [4] HOT; /* not on the stack: no check of it at the end */
       TileSpan* s = Span;
 
       if (LineCount > Lines)
@@ -3553,6 +3553,20 @@ static void HidePixels(uint8_t* Depths, uint32_t Left, uint32_t Right, bool Hide
    }
 }
 
+/* Shows those pixels of a row that the windows leave of the sprites. In a
+ * function of its own, because the compiler checks the stack at the end of one
+ * that has an array there: HideLayer() mostly has nothing to do. */
+static void NO_INLINE ShowOBJWindows(uint8_t* Depths, const ClipData* Clip)
+{
+   OBJWindow Windows [7];
+   uint32_t i;
+
+   GetOBJWindows(Clip, Windows);
+   for (i = 0; Windows [i].Pos < SNES_WIDTH; i++)
+      if (Windows [i].Value)
+         HidePixels(Depths, Windows [i].Pos << GFX.HiRes, MIN(Windows [i + 1].Pos, SNES_WIDTH) << GFX.HiRes, false);
+}
+
 /* Before a layer is drawn: hides the pixels that it is not to be drawn on, if
  * they are not the same on every row of the band. After it: shows them again. */
 static void HideLayer(uint32_t Layer, bool Hide)
@@ -3571,13 +3585,7 @@ static void HideLayer(uint32_t Layer, bool Hide)
          continue;
       HidePixels(Depths, GFX.pCurrentClip->Left [0][Layer] << GFX.HiRes, GFX.pCurrentClip->Right [0][Layer] << GFX.HiRes, Hide);
       if (Hide && Layer == 4)
-      {
-         OBJWindow Windows [7];
-         GetOBJWindows(p, Windows);
-         for (i = 0; Windows [i].Pos < SNES_WIDTH; i++)
-            if (Windows [i].Value)
-               HidePixels(Depths, Windows [i].Pos << GFX.HiRes, MIN(Windows [i + 1].Pos, SNES_WIDTH) << GFX.HiRes, false);
-      }
+         ShowOBJWindows(Depths, p);
       else if (Hide)
          for (i = 0; i < p->Count [Layer]; i++)
             HidePixels(Depths, p->Left [i][Layer] << GFX.HiRes, p->Right [i][Layer] << GFX.HiRes, false);

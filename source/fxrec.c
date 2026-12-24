@@ -3160,7 +3160,7 @@ uint32_t fx_run_recompiled(uint32_t nInstructions)
 #endif
    const uint32_t* code;
    uint32_t how, i;
-   State st;
+   static State st HOT; /* on the stack, the compiler would check that each time */
 
    if (!TF(G))
       return fx_interpret(nInstructions);

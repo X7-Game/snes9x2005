@@ -100,6 +100,13 @@ static INLINE int32_t _isqrt(int32_t val)
 #define STAY_A_LOOP() ((void) 0)
 #endif
 
+/* For the rare part of a function that is called often */
+#ifdef __GNUC__
+#define NO_INLINE __attribute__((noinline))
+#else
+#define NO_INLINE
+#endif
+
 /* PREFETCH(p): what is at p will be read soon */
 #ifdef __GNUC__
 #define PREFETCH(p) __builtin_prefetch(p, 0, 1)
