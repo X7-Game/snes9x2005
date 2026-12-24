@@ -63,11 +63,10 @@ SBlock* S9xBlocks HOT_TABLE = loop.map;
 /* While record_idle() runs, the old memory functions call S9xCPULoopAccess() */
 bool S9xCPULoopRecording HOT = false;
 
-/* Is this a pointer to memory that nothing else than the main CPU changes
- * while it runs? */
-static bool is_plain(const uint8_t* pointer)
+/* Can the SA-1 write there while the main CPU runs? */
+static bool is_shared(const uint8_t* pointer)
 {
-   return pointer >= (const uint8_t*) MAP_LAST && !(Settings.SA1 && in_shared_memory(pointer));
+   return Settings.SA1 && in_shared_memory(pointer);
 }
 
 void S9xCPUMapChanged(uint32_t first, uint32_t count)
@@ -80,8 +79,12 @@ void S9xCPUMapChanged(uint32_t first, uint32_t count)
    {
       SBlock*   block = &loop.map[i];
       uintptr_t bank = (uintptr_t) (i >> 4) << 16;
+      bool      memory = Memory.Map[i] >= (uint8_t*) MAP_LAST;
+      /* The map has the place where the block's bank would begin. For the ROM's
+       * first bank that's in front of the ROM, where the I-RAM is. */
+      bool      shared = memory && is_shared(Memory.Map[i] + ((i & 15) << MEMMAP_SHIFT));
 
-      block->plain = is_plain(Memory.Map[i]) ? (uint8_t*) ((uintptr_t) Memory.Map[i] - bank) : NULL;
+      block->plain = memory && !shared ? (uint8_t*) ((uintptr_t) Memory.Map[i] - bank) : NULL;
       block->fixed = block->plain && Memory.Map[i] == Memory.WriteMap[i] ? 0 : -1;
       block->speed = Memory.MemorySpeed[i];
       block->kind = KIND_OTHER;
@@ -89,10 +92,9 @@ void S9xCPUMapChanged(uint32_t first, uint32_t count)
       {
          if (Settings.SA1 && Memory.Map[i] == (uint8_t*) MAP_BWRAM)
             block->kind = WINDOW;
-         else if (Memory.Map[i] < (uint8_t*) MAP_LAST)
+         else if (!memory)
             block->kind = (uintptr_t) Memory.Map[i];
-         else if (Settings.SA1 && in_shared_memory(Memory.Map[i]) &&
-                  (uintptr_t) S9xLoops.sa1.write[i] == (uintptr_t) Memory.Map[i] - bank)
+         else if (shared && (uintptr_t) S9xLoops.sa1.write[i] == (uintptr_t) Memory.Map[i] - bank)
             block->kind = SHARED;
       }
       block->ram = Memory.BlockIsRAM[i] ? -1 : 0;
@@ -1034,7 +1036,7 @@ void S9xCPULoopAccess(uint32_t address, int32_t value)
    uint32_t offset = address & 0xffff;
    uint8_t* pointer = value < 0 ? Memory.Map[block] : Memory.WriteMap[block];
 
-   if (pointer >= (uint8_t*) MAP_LAST && (value < 0 || is_plain(pointer)))
+   if (pointer >= (uint8_t*) MAP_LAST && (value < 0 || !is_shared(pointer + offset)))
       S9xIdlePoll(idle, pointer + offset, value);
    else if (value < 0 && pointer == (uint8_t*) MAP_CPU && offset == 0x4210 && Memory.FillRAM[offset] == Model->_5A22)
       S9xIdlePoll(idle, &Memory.FillRAM[offset], value); /* reading has cleared it already */

@@ -19,6 +19,7 @@ extern uint8_t OpenBus;
 #ifdef CPU_LOOP
 #define BLOCK(Address) (&S9xBlocks [((Address) >> MEMMAP_SHIFT) & MEMMAP_MASK])
 #define SPEED(Address) (BLOCK(Address)->speed)
+#define IS_RAM(Address) (BLOCK(Address)->ram)
 
 static INLINE uint8_t* GetEither(const SBlock* Block, uint32_t Address, uint8_t** Map)
 {
@@ -60,9 +61,9 @@ static INLINE uint8_t* GetWriteMap(uint32_t Address)
 #define SPEED(Address) (Memory.MemorySpeed [((Address) >> MEMMAP_SHIFT) & MEMMAP_MASK])
 #define GetMap(Address) (Memory.Map [((Address) >> MEMMAP_SHIFT) & MEMMAP_MASK])
 #define GetWriteMap(Address) (Memory.WriteMap [((Address) >> MEMMAP_SHIFT) & MEMMAP_MASK])
+#define IS_RAM(Address) (Memory.BlockIsRAM [((Address) >> MEMMAP_SHIFT) & MEMMAP_MASK])
 #define GET_PLAIN(value, size)
 #endif
-#define IS_RAM(Address) (Memory.BlockIsRAM [((Address) >> MEMMAP_SHIFT) & MEMMAP_MASK])
 
 #ifdef FAST_LSB_WORD_ACCESS
 #define WORD_AT(p) (*(const uint16_t*) (p))
