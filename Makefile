@@ -74,6 +74,14 @@ ifeq ($(platform), unix)
 	fpic := -fPIC
 	SHARED := -shared -Wl,--no-undefined -Wl,--version-script=link.T
 	CFLAGS += -fno-builtin -fno-exceptions -ffunction-sections
+	# On MIPS the functions are in an order that suits the 74K's caches, if
+	# the linker can do that (GNU ld since 2.43)
+	ifneq (,$(findstring mips,$(shell $(CC) -dumpmachine)))
+	ifneq (,$(shell $(CC) -Wl,--help 2>/dev/null | grep -e --section-ordering-file))
+		CFLAGS += -falign-functions=32
+		SHARED += -Wl,--section-ordering-file=functions.ld
+	endif
+	endif
 # ARM
 else ifneq (,$(findstring armv,$(platform)))
        TARGET := $(TARGET_NAME)_libretro.so

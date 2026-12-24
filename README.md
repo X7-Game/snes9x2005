@@ -19,24 +19,24 @@ to the screen or the speaker. Measured on the R36SX with the version
 
 | Game | Original, measured | Fork, measured | | Original, simulated | Fork now, simulated | |
 |---|---|---|---|---|---|---|
-| Doom | 49 | 169 | 3.4x | 50 | 210 | 4.2x |
-| Star Fox | 53 | 139 | 2.6x | 50 | 185 | 3.7x |
-| Star Fox 2 |  | 171 |  | 52 | 219 | 4.2x |
-| Stunt Race FX | 46 | 106 | 2.3x | 47 | 159 | 3.4x |
-| Vortex | 35 | 137 | 4.0x | 34 | 166 | 4.9x |
-| Winter Gold |  | 114 |  | 42 | 134 | 3.2x |
-| Yoshi's Island | 58 | 152 | 2.6x | 57 | 195 | 3.4x |
-| Kirby Super Star | 70 | 94 | 1.3x | 72 | 126 | 1.8x |
-| Kirby's Dream Land 3 | 72 | 100 | 1.4x | 70 | 135 | 1.9x |
-| Super Mario RPG | 84 | 131 | 1.6x | 85 | 164 | 1.9x |
-| Air Strike Patrol |  | 131 |  | 48 | 227 | 4.7x |
-| Chrono Trigger | 115 | 258 | 2.2x | 108 | 353 | 3.3x |
-| Final Fantasy VI | 76 | 177 | 2.3x | 70 | 247 | 3.5x |
-| Rock n' Roll Racing | 73 | 185 | 2.5x | 73 | 274 | 3.7x |
-| Super Mario Kart | 90 | 135 | 1.5x | 89 | 210 | 2.4x |
-| Super Mario World | 162 | 307 | 1.9x | 181 | 434 | 2.4x |
-| Trials of Mana | 94 | 160 | 1.7x | 95 | 230 | 2.4x |
-| **Average** | | | **2.1x** | | | **3.1x** |
+| Doom | 49 | 169 | 3.4x | 50 | 223 | 4.4x |
+| Star Fox | 53 | 139 | 2.6x | 50 | 201 | 4.0x |
+| Star Fox 2 |  | 171 |  | 52 | 238 | 4.6x |
+| Stunt Race FX | 46 | 106 | 2.3x | 47 | 169 | 3.6x |
+| Vortex | 35 | 137 | 4.0x | 34 | 179 | 5.2x |
+| Winter Gold |  | 114 |  | 42 | 159 | 3.8x |
+| Yoshi's Island | 58 | 152 | 2.6x | 57 | 215 | 3.8x |
+| Kirby Super Star | 70 | 94 | 1.3x | 72 | 149 | 2.1x |
+| Kirby's Dream Land 3 | 72 | 100 | 1.4x | 70 | 171 | 2.4x |
+| Super Mario RPG | 84 | 131 | 1.6x | 85 | 183 | 2.2x |
+| Air Strike Patrol |  | 131 |  | 48 | 233 | 4.8x |
+| Chrono Trigger | 115 | 258 | 2.2x | 108 | 369 | 3.4x |
+| Final Fantasy VI | 76 | 177 | 2.3x | 70 | 258 | 3.7x |
+| Rock n' Roll Racing | 73 | 185 | 2.5x | 73 | 293 | 4.0x |
+| Super Mario Kart | 90 | 135 | 1.5x | 89 | 229 | 2.6x |
+| Super Mario World | 162 | 307 | 1.9x | 181 | 459 | 2.5x |
+| Trials of Mana | 94 | 160 | 1.7x | 95 | 232 | 2.4x |
+| **Average** | | | **2.1x** | | | **3.4x** |
 
 ## What is different
 
@@ -52,7 +52,9 @@ to the screen or the speaker. Measured on the R36SX with the version
   nothing is left out.
 * **Sound mixing, DMA and H-DMA** work in larger pieces.
 * **MIPS 74K:** the DSP instructions (with `-mdspr2`), and stores that don't
-  read the cache line from memory first (`PREF 30`).
+  read the cache line from memory first (`PREF 30`). What is used all the time
+  lies in few pages of memory, and the functions are in an order that suits the
+  instruction cache (`functions.ld`).
 
 One difference can be seen in pictures, though not with the eye: colour math
 no longer sets the lowest of RGB565's six bits for green. The SNES has five.
@@ -66,6 +68,9 @@ Leave out `-mdspr2` for a CPU without the DSP ASE. Compilers without labels
 as values, big-endian CPUs and `USE_BLARGG_APU=1` get the old loops or the old
 drawing where the new ones don't work. `NO_CPU_LOOP`, `NO_APU_LOOP`,
 `NO_TILE_ROWS` and `FX_NO_RECOMPILER` switch the new parts off one by one.
+
+The order of the functions needs GNU ld 2.43 or later; the makefile leaves it out
+with an older one, which costs about 4%.
 
 ## Tests
 
