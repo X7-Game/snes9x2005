@@ -36,7 +36,7 @@
 #define IDLE_POLLS 12  /* bytes it accesses, */
 #define IDLE_TRIES 4   /* times to record it again if something is different */
 #ifndef IDLE_PATIENCE
-#define IDLE_PATIENCE 128 /* look-ups until the next try to record, at most */
+#define IDLE_PATIENCE 2048 /* look-ups until the next try to record, at most */
 #endif
 #define IDLE_INDEX(pc) (((uintptr_t) (pc) ^ ((uintptr_t) (pc) >> 6)) & 63)
 
