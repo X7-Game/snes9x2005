@@ -4,7 +4,7 @@ snes9x2005, X7 Game's fork
 The Super Nintendo core of [X7 Game](https://github.com/MarsInsanity/X7Game),
 a firmware for the R36SX handheld (MIPS 74Kc at 900 MHz, one core). It is
 [libretro/snes9x2005](https://github.com/libretro/snes9x2005) at `a79dfe9`,
-made about three times as fast on that CPU. Games run the same as before,
+made about 2.6 times as fast on that CPU. Games run the same as before,
 and save states keep their format.
 
 All of the work is on `master`; `x7` and `x7-next` keep the versions that X7
@@ -15,30 +15,31 @@ describes it for people who want to use it in another firmware.
 ## Speed
 
 Frames per second with no frame limit, every frame drawn, and nothing going
-to the screen or the speaker, from the same save states. Both were measured on
-the R36SX on 25 December 2026, the fork at `fa75546`. Game state and sound were
-the same in all 17 scenes.
+to the screen or the speaker. Both were measured on the R36SX on 25 December
+2026, the fork at `fa75546`, from the same save states with the same scripted
+buttons, while the games are being played (the two Kirby games run their own
+demo). Game state and sound were the same in all 17.
 
 | Game | Original | Fork | |
 |---|---|---|---|
 | Doom | 49 | 157 | 3.2x |
 | Star Fox | 53 | 190 | 3.6x |
-| Star Fox 2 | 59 | 227 | 3.8x |
+| Star Fox 2 | 54 | 156 | 2.9x |
 | Stunt Race FX | 46 | 157 | 3.4x |
-| Vortex | 34 | 162 | 4.7x |
-| Winter Gold | 41 | 134 | 3.2x |
+| Vortex | 35 | 162 | 4.7x |
+| Winter Gold | 45 | 145 | 3.2x |
 | Yoshi's Island | 58 | 187 | 3.2x |
 | Kirby Super Star | 70 | 128 | 1.8x |
-| Kirby's Dream Land 3 | 71 | 153 | 2.2x |
-| Super Mario RPG | 84 | 177 | 2.1x |
-| Air Strike Patrol | 47 | 179 | 3.8x |
-| Chrono Trigger | 115 | 330 | 2.9x |
-| Final Fantasy VI | 75 | 219 | 2.9x |
-| Rock n' Roll Racing | 73 | 253 | 3.5x |
-| Super Mario Kart | 90 | 194 | 2.2x |
-| Super Mario World | 163 | 377 | 2.3x |
-| Trials of Mana | 94 | 210 | 2.2x |
-| **Average** | | | **3.0x** |
+| Kirby's Dream Land 3 | 72 | 153 | 2.1x |
+| Super Mario RPG | 112 | 197 | 1.8x |
+| Air Strike Patrol | 143 | 246 | 1.7x |
+| Chrono Trigger | 102 | 218 | 2.1x |
+| Final Fantasy VI | 97 | 210 | 2.2x |
+| Rendering Ranger R2 | 73 | 253 | 3.5x |
+| Super Mario Kart | 90 | 194 | 2.1x |
+| Super Mario World | 141 | 309 | 2.2x |
+| Trials of Mana | 73 | 209 | 2.9x |
+| **Average** | | | **2.6x** |
 
 ## What is different
 
