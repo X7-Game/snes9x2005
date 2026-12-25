@@ -4,39 +4,41 @@ snes9x2005, X7 Game's fork
 The Super Nintendo core of [X7 Game](https://github.com/MarsInsanity/X7Game),
 a firmware for the R36SX handheld (MIPS 74Kc at 900 MHz, one core). It is
 [libretro/snes9x2005](https://github.com/libretro/snes9x2005) at `a79dfe9`,
-made two to four times as fast on that CPU. Games run the same as before,
+made about three times as fast on that CPU. Games run the same as before,
 and save states keep their format.
 
-The work is on the branch `x7`. X7 Game's
+All of the work is on `master`; `x7` and `x7-next` keep the versions that X7
+Game's releases are built from. X7 Game's
 [SNES9X2005-PERF.md](https://github.com/MarsInsanity/X7Game/blob/main/docs/SNES9X2005-PERF.md)
 describes it for people who want to use it in another firmware.
 
 ## Speed
 
 Frames per second with no frame limit, every frame drawn, and nothing going
-to the screen or the speaker. Measured on the R36SX with the version
-`cdaa0e9`; the newer ones have only run in a simulator of its CPU so far.
+to the screen or the speaker, from the same save states. Both were measured on
+the R36SX on 25 December 2026, the fork at `fa75546`. Game state and sound were
+the same in all 17 scenes.
 
-| Game | Original, measured | Fork, measured | | Original, simulated | Fork now, simulated | |
-|---|---|---|---|---|---|---|
-| Doom | 49 | 169 | 3.4x | 50 | 223 | 4.4x |
-| Star Fox | 53 | 139 | 2.6x | 50 | 201 | 4.0x |
-| Star Fox 2 |  | 171 |  | 52 | 238 | 4.6x |
-| Stunt Race FX | 46 | 106 | 2.3x | 47 | 169 | 3.6x |
-| Vortex | 35 | 137 | 4.0x | 34 | 179 | 5.2x |
-| Winter Gold |  | 114 |  | 42 | 159 | 3.8x |
-| Yoshi's Island | 58 | 152 | 2.6x | 57 | 215 | 3.8x |
-| Kirby Super Star | 70 | 94 | 1.3x | 72 | 149 | 2.1x |
-| Kirby's Dream Land 3 | 72 | 100 | 1.4x | 70 | 171 | 2.4x |
-| Super Mario RPG | 84 | 131 | 1.6x | 85 | 183 | 2.2x |
-| Air Strike Patrol |  | 131 |  | 48 | 233 | 4.8x |
-| Chrono Trigger | 115 | 258 | 2.2x | 108 | 369 | 3.4x |
-| Final Fantasy VI | 76 | 177 | 2.3x | 70 | 258 | 3.7x |
-| Rock n' Roll Racing | 73 | 185 | 2.5x | 73 | 293 | 4.0x |
-| Super Mario Kart | 90 | 135 | 1.5x | 89 | 229 | 2.6x |
-| Super Mario World | 162 | 307 | 1.9x | 181 | 459 | 2.5x |
-| Trials of Mana | 94 | 160 | 1.7x | 95 | 232 | 2.4x |
-| **Average** | | | **2.1x** | | | **3.4x** |
+| Game | Original | Fork | |
+|---|---|---|---|
+| Doom | 49 | 157 | 3.2x |
+| Star Fox | 53 | 190 | 3.6x |
+| Star Fox 2 | 59 | 227 | 3.8x |
+| Stunt Race FX | 46 | 157 | 3.4x |
+| Vortex | 34 | 162 | 4.7x |
+| Winter Gold | 41 | 134 | 3.2x |
+| Yoshi's Island | 58 | 187 | 3.2x |
+| Kirby Super Star | 70 | 128 | 1.8x |
+| Kirby's Dream Land 3 | 71 | 153 | 2.2x |
+| Super Mario RPG | 84 | 177 | 2.1x |
+| Air Strike Patrol | 47 | 179 | 3.8x |
+| Chrono Trigger | 115 | 330 | 2.9x |
+| Final Fantasy VI | 75 | 219 | 2.9x |
+| Rock n' Roll Racing | 73 | 253 | 3.5x |
+| Super Mario Kart | 90 | 194 | 2.2x |
+| Super Mario World | 163 | 377 | 2.3x |
+| Trials of Mana | 94 | 210 | 2.2x |
+| **Average** | | | **3.0x** |
 
 ## What is different
 
